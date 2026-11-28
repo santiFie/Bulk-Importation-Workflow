@@ -23,6 +23,22 @@ DEFAULT_CONFIGS_DIR = os.path.abspath(
 )
 
 
+class PipelineTermination(TypedDict):
+    """
+    Finalización de una fase que detiene el pipeline.
+
+    La escriben los nodos que detectan la condición (o FinalizePipeline,
+    si una fase terminó con errores sin resolver) y la leen los gates
+    entre fases.
+    """
+
+    kind: Literal["fatal", "human_abort", "empty_batch"]
+    code: str      # Código estable, ej. "UNRESOLVED_NODE_ERROR"
+    phase: str     # Fase que terminó: "Ingest", "CrosswalkDedup" o "Export"
+    node: str      # Nodo que originó la finalización
+    message: str   # Texto legible para el operador
+
+
 class State(TypedDict):
     """
     Estado compartido del pipeline de importación a SEDICI.
@@ -53,6 +69,7 @@ class State(TypedDict):
     # --- Control del Pipeline ---
     pipeline_status: NotRequired[Literal["running", "paused_for_review", "failed", "completed"]]
     node_errors: NotRequired[dict[str, str]]      # {nombre_nodo: descripción_del_error}
+    termination: NotRequired[PipelineTermination] # Finalización que detiene el pipeline en el borde de una fase
 
     # --- Directorio de Ejecución (Workspace) ---
     workspace_dir: NotRequired[str]   # Ruta de la carpeta del lote: runs/{source_name}_{fecha}_{cant}

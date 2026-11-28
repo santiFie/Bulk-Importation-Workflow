@@ -9,9 +9,17 @@ Pipeline:
   START
     → SetupWorkspace         (inicialización del workspace y paths)
     → IngestSubgraph         (normaliza la fuente: CSV directo o PDFs en MinIO)
+    → [gate]
     → CrosswalkDedupSubgraph (crosswalk + enriquecimiento opcional pre-dedup + deduplicación + reconciliación)
+    → [gate]
     → ExportSubgraph         (SAF + importación a DSpace)
+    → FinalizePipeline       (fija pipeline_status según la finalización)
   END
+
+Cada [gate] corta hacia FinalizePipeline si la fase dejó una finalización
+(state["termination"]) o errores sin resolver en state["node_errors"].
+El END de un subgrafo no es el END del pipeline: sin el gate, el grafo
+padre continuaría a la fase siguiente (hallazgo H1).
 
 Fuentes de entrada soportadas (via state["input_source_type"]):
   - "csv":       state["source_csv_path"] ya contiene el CSV listo.
@@ -33,6 +41,7 @@ from core.nodes.setup_node import setup_workspace
 from core.subgraphs.crosswalk_dedup import build_crosswalk_dedup_subgraph
 from core.subgraphs.enrichment import build_enrichment_subgraph
 from core.subgraphs.export import build_export_subgraph
+from core.subgraphs.gates import make_phase_gate
 from core.subgraphs.ingest import build_ingest_subgraph
 
 # ---------------------------------------------------------------------------
@@ -60,6 +69,7 @@ from core.nodes.reconciliation_node import metadata_reconciliation              
 from core.nodes.correction_node import metadata_corrections                        # noqa: F401
 from core.nodes.saf_node import generate_saf_to_import                            # noqa: F401
 from core.nodes.import_node import import_to_dspace                               # noqa: F401
+from core.nodes.termination_node import finalize_pipeline                         # noqa: F401
 
 
 # ---------------------------------------------------------------------------
@@ -79,6 +89,7 @@ PIPELINE_STEPS: list[tuple[str, str]] = [
     ("Paso 6 - MetadataCorrections",           "MetadataCorrections"),
     ("Paso 7 - GenerateSafToImport",           "GenerateSafToImport"),
     ("Paso 8 - ImportToDspace",                "ImportToDspace"),
+    ("Paso 9 - FinalizePipeline",              "FinalizePipeline"),
 ]
 """
 Registro ordenado de los pasos individuales del pipeline con su nombre
@@ -101,6 +112,7 @@ _NODE_FUNCTIONS: dict[str, callable] = {
     "MetadataCorrections":           metadata_corrections,
     "GenerateSafToImport":           generate_saf_to_import,
     "ImportToDspace":                import_to_dspace,
+    "FinalizePipeline":              finalize_pipeline,
 }
 """
 Mapeo de nombre de nodo a la función que lo implementa.
@@ -187,7 +199,8 @@ async def create_graph(persistence_saver):
 
     Compila los subgrafos especializados y los compone en una
     secuencia lineal de fases: Ingestión, Crosswalk con Enriquecimiento
-    pre-deduplicación, y Exportación final a DSpace.
+    pre-deduplicación, y Exportación final a DSpace. Entre fases, un gate
+    corta hacia FinalizePipeline si la fase anterior no terminó bien.
 
     Args:
         persistence_saver: Checkpointer de LangGraph para persistencia de estado.
@@ -209,13 +222,23 @@ async def create_graph(persistence_saver):
     graph.add_node("IngestSubgraph",        ingest_sg)
     graph.add_node("CrosswalkDedupSubgraph",crosswalk_dedup_sg)
     graph.add_node("ExportSubgraph",        export_sg)
+    graph.add_node("FinalizePipeline",      finalize_pipeline)
 
-    # ── Aristas (secuencia lineal de fases) ────────────────────────────────
+    # ── Aristas (secuencia lineal de fases con gates entre ellas) ──────────
     graph.add_edge(START,                   "SetupWorkspace")
     graph.add_edge("SetupWorkspace",        "IngestSubgraph")
-    graph.add_edge("IngestSubgraph",        "CrosswalkDedupSubgraph")
-    graph.add_edge("CrosswalkDedupSubgraph","ExportSubgraph")
-    graph.add_edge("ExportSubgraph",        END)
+    graph.add_conditional_edges(
+        "IngestSubgraph",
+        make_phase_gate("CrosswalkDedupSubgraph", stop_node="FinalizePipeline"),
+        ["CrosswalkDedupSubgraph", "FinalizePipeline"],
+    )
+    graph.add_conditional_edges(
+        "CrosswalkDedupSubgraph",
+        make_phase_gate("ExportSubgraph", stop_node="FinalizePipeline"),
+        ["ExportSubgraph", "FinalizePipeline"],
+    )
+    graph.add_edge("ExportSubgraph",        "FinalizePipeline")
+    graph.add_edge("FinalizePipeline",      END)
 
     return graph.compile(
         checkpointer=persistence_saver,

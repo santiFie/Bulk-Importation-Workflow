@@ -21,6 +21,7 @@ El directorio `tests/unit/` aloja las pruebas unitarias del pipeline de importac
 La suite unitaria abarca los siguientes dominios arquitectónicos:
 
 - **Estructura y Topología de Grafos (`test_graph_structure.py`):** Validación de la compilación de `StateGraph`, presencia de nodos obligatorios y consistencia de las aristas.
+- **Gates entre fases (`test_pipeline_gates.py`):** Corte del pipeline cuando un subgrafo termina con un error sin resolver o con una finalización (hallazgo H1): la fase siguiente no se ejecuta, el cierre fija `pipeline_status` y los errores inesperados siguen propagándose.
 - **Transformaciones de Metadatos (`test_source_to_generic.py`, `test_target_crosswalk_agent.py`):** Mapeo de columnas fuente al esquema canónico y al formato SEDICI mediante funciones locales y heurísticas.
 - **Componentes Especializados (Subdirectorios):**
   - **[clients/](clients/README.md):** Manejo de resiliencia HTTP, parsing de respuestas, manejo de JWT y pruebas aisladas de clientes de deduplicación y crosswalk (`test_crosswalk_client.py`, `test_deduplicator_client.py`).
