@@ -39,6 +39,17 @@ class PipelineTermination(TypedDict):
     message: str   # Texto legible para el operador
 
 
+class DspaceTargetError(TypedDict):
+    """
+    Problema con el destino de la importación que el operador puede resolver
+    en el HITL de DspaceTargetReview (credenciales o colección).
+    """
+
+    kind: Literal["auth", "collection_not_found", "invalid_collection"]
+    node: str      # Nodo que lo detectó: "ValidateDspaceTarget" o "DryRunImport"
+    message: str   # Texto legible para el operador
+
+
 class State(TypedDict):
     """
     Estado compartido del pipeline de importación a SEDICI.
@@ -54,8 +65,7 @@ class State(TypedDict):
     repository_csv_path: str          # CSV exportado de SEDICI (ej. export_10915_all.csv)
     source_csv_path: str              # CSV de ítems a importar (ej. result-14531-Romero.csv)
     source_name: str                  # Nombre del repositorio origen, ej. "unlp_doaj"
-    dspace_collection: str            # Handle o ID de la colección destino en SEDICI (ej. "123456789/5")
-    import_validate_only: bool        # Si es True, solo valida la importación sin efectuar cambios permanentes
+    dspace_collection: str            # UUID de la colección destino en SEDICI (ej. "556c4151-fbb8-4b3a-84b5-d2a8eb12a19f")
     input_source_type: Literal["csv", "pdf_minio"]  # Tipo de fuente: CSV directo o PDFs en MinIO
 
     # --- MinIO ---
@@ -110,5 +120,6 @@ class State(TypedDict):
 
     # --- Paso 9: Importación a DSpace ---
     import_mapfile_path: NotRequired[str]           # Path local donde se guardará el mapfile generado por DSpace
-    import_exclude_bitstreams: NotRequired[bool]    # Si es True, excluye bitstreams del proceso de importación
+    import_exclude_bitstreams: NotRequired[bool]    # Si es True (default), excluye bitstreams del proceso de importación
+    dspace_target_error: NotRequired[Optional[DspaceTargetError]]  # Error de credenciales o colección pendiente de HITL
     

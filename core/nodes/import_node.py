@@ -1,225 +1,221 @@
 """
-Nodo ImportToDspace — Paso 9 del pipeline.
+Nodos DryRunImport, ApproveImport e ImportToDspace — importación a DSpace (H2).
 
-Toma el SAF generado en el Paso 8 e importa directamente a SEDICI
-usando la REST API de DSpace (endpoint /api/system/scripts/import/processes).
-La operación es programática: no usa ningún agente LLM.
+La importación es una tarea *pivot*: no se puede deshacer de forma automática.
+Por eso todo lo que se puede reintentar va antes que ella:
+
+  ValidateDspaceTarget → DryRunImport ──ok──→ ApproveImport ──aprueba──→ ImportToDspace
+                              │   │                 └── rechaza → human_abort
+                              │   └── 401/403 → DspaceTargetReview (HITL de credenciales)
+                              └── 50X → fatal DSPACE_UNAVAILABLE · FAILED/timeout → fatal DRY_RUN_FAILED
+
+Ningún nodo falla en silencio: cada resultado distinto de "completado" deja una
+finalización en `termination` o un `dspace_target_error` para el HITL.
+La importación definitiva nunca se reintenta de forma automática.
 """
 
 from __future__ import annotations
 
 import logging
 import os
-from dataclasses import dataclass, field
 from typing import Any, Optional
 
+import requests
 from langsmith import traceable
+
+from core.clients.dspace_import_client import (
+    DSpaceImportConfig,
+    classify_dspace_error,
+    connect_dspace,
+    read_dspace_credentials,
+    run_import_process,
+)
+from core.nodes.dspace_target_node import dspace_unavailable, target_error
+from core.nodes.termination_node import build_termination
+from core.utils.hitl import ask_until_valid
 
 logger = logging.getLogger(__name__)
 
-# Parámetros del script de importación de DSpace
-_PARAM_ADD              = {"name": "-a", "value": ""}
-_PARAM_VALIDATE_ONLY    = {"name": "-v", "value": ""}
-_PARAM_EXCLUDE_BITSTREAMS = {"name": "-x", "value": ""}
-
-# Nombre del ZIP que se envía al servidor
-_ZIP_FILENAME = "saf_import.zip"
-
-# Timeout del polling de importación en segundos
-_IMPORT_POLL_TIMEOUT = 300
-
-# Líneas finales del log a mostrar cuando la importación falla
-_LOG_EXCERPT_LINES = 20
+_PHASE = "Export"
+_DRY_RUN_NODE = "DryRunImport"
+_APPROVE_NODE = "ApproveImport"
+_IMPORT_NODE = "ImportToDspace"
 
 
-@dataclass
-class DSpaceImportConfig:
-    """Configuración inmutable para una operación de importación a DSpace."""
-    saf_dir: str
-    collection: str
-    mapfile_path: str
-    validate_only: bool = False
-    exclude_bitstreams: bool = True
+def _build_import_config(state: dict, validate_only: bool) -> DSpaceImportConfig:
+    """Arma la configuración de importación a partir del estado."""
+    saf_dir = state["saf_output_path"]
+    if not os.path.isdir(saf_dir):
+        # GenerateSafToImport debería haberlo creado: es una invariante rota (nivel 3)
+        raise FileNotFoundError(f"[{_IMPORT_NODE}] Directorio SAF no encontrado: '{saf_dir}'")
+    return DSpaceImportConfig(
+        saf_dir=saf_dir,
+        collection=state["dspace_collection"],
+        mapfile_path=state.get("import_mapfile_path", ""),
+        validate_only=validate_only,
+        exclude_bitstreams=state.get("import_exclude_bitstreams", True),
+    )
 
-    def build_parameters(self) -> list[dict]:
-        """Construye la lista de parámetros del script de importación."""
-        params = [
-            _PARAM_ADD,
-            {"name": "-z", "value": _ZIP_FILENAME},
-            {"name": "-c", "value": self.collection},
-        ]
-        if self.validate_only:
-            params.append(_PARAM_VALIDATE_ONLY)
-        if self.exclude_bitstreams:
-            params.append(_PARAM_EXCLUDE_BITSTREAMS)
-        return params
 
+def _fatal(code: str, node: str, message: str) -> dict[str, Any]:
+    """Finalización fatal de la fase de exportación."""
+    logger.error("[%s] %s: %s", node, code, message)
+    return {"termination": build_termination("fatal", code, _PHASE, node, message)}
+
+
+# ---------------------------------------------------------------------------
+# DryRunImport
+# ---------------------------------------------------------------------------
+
+@traceable(name="DryRunImport", run_type="chain")
+def dry_run_import(state: dict) -> dict[str, Any]:
+    """
+    Ejecuta la importación con `-v` (solo validación, sin cambios en DSpace).
+
+    Salida:
+      - Proceso COMPLETED → `dspace_target_error = None`.
+      - 401/403 → `dspace_target_error` de tipo "auth" (vuelve al HITL de credenciales).
+      - 50X o sin conexión → fatal `DSPACE_UNAVAILABLE` (decisión D6).
+      - Proceso FAILED, timeout u otro rechazo → fatal `DRY_RUN_FAILED`.
+    """
+    cfg = _build_import_config(state, validate_only=True)
+
+    try:
+        client = connect_dspace(read_dspace_credentials())
+        run = run_import_process(client, cfg)
+    except (PermissionError, requests.RequestException) as exc:
+        kind = classify_dspace_error(exc)
+        if kind == "auth":
+            message = f"DSpace rechazó el dry-run por autenticación o permisos: {exc}"
+            logger.warning("[DryRunImport] %s", message)
+            return {"dspace_target_error": target_error("auth", _DRY_RUN_NODE, message)}
+        if kind == "unavailable":
+            logger.error("[DryRunImport] DSpace no disponible: %s", exc)
+            return dspace_unavailable(_DRY_RUN_NODE, exc)
+        if kind is None:
+            raise
+        return _fatal("DRY_RUN_FAILED", _DRY_RUN_NODE, f"DSpace rechazó el dry-run: {exc}")
+
+    if run.status != "COMPLETED":
+        return _fatal(
+            "DRY_RUN_FAILED", _DRY_RUN_NODE,
+            f"El dry-run terminó con estado {run.status} (proceso {run.process_id}):\n{run.detail}",
+        )
+
+    logger.info("[DryRunImport] Dry-run completado sin errores (proceso %s).", run.process_id)
+    return {"dspace_target_error": None}
+
+
+# ---------------------------------------------------------------------------
+# ApproveImport
+# ---------------------------------------------------------------------------
+
+@traceable(name="ApproveImport", run_type="chain")
+def approve_import(state: dict) -> dict[str, Any]:
+    """
+    HITL: el operador aprueba o rechaza la importación definitiva tras el dry-run.
+
+    Respuestas aceptadas en `Command(resume=...)`:
+      - {"action": "approve"}: se continúa a ImportToDspace.
+      - {"action": "reject"}:  finalización `human_abort`.
+    """
+    payload = {
+        "action_required": "approve_import",
+        "observation": "El dry-run de la importación terminó sin errores.",
+        "collection": state.get("dspace_collection", ""),
+        "saf_output_path": state.get("saf_output_path", ""),
+        "options": [
+            {"id": "approve", "label": "Importar definitivamente a DSpace"},
+            {"id": "reject", "label": "Cancelar la importación del lote"},
+        ],
+    }
+    logger.info("[ApproveImport] Pausando para aprobación de la importación definitiva...")
+    return ask_until_valid(payload, _parse_approval_response)
+
+
+def _parse_approval_response(response: Any) -> Optional[dict[str, Any]]:
+    """Traduce la respuesta del operador a una actualización del estado (None si es inválida)."""
+    action = response.get("action") if isinstance(response, dict) else None
+    if action == "approve":
+        return {}
+    if action == "reject":
+        return {
+            "termination": build_termination(
+                kind="human_abort",
+                code="IMPORT_REJECTED",
+                phase=_PHASE,
+                node=_APPROVE_NODE,
+                message="El operador rechazó la importación definitiva después del dry-run.",
+            ),
+        }
+    return None
+
+
+# ---------------------------------------------------------------------------
+# ImportToDspace
+# ---------------------------------------------------------------------------
 
 @traceable(name="ImportToDspace", run_type="chain")
 def import_to_dspace(state: dict) -> dict[str, Any]:
     """
-    Paso 9 — Importación a DSpace/SEDICI via Scripts API.
-
-    Flujo interno:
-      1. Valida las precondiciones (directorio SAF, colección, credenciales).
-      2. Autentica contra DSpace.
-      3. Zipa el directorio SAF en memoria.
-      4. Lanza un proceso de importación en DSpace (POST multipart).
-      5. Hace polling hasta COMPLETED o FAILED.
-      6. Descarga el mapfile generado y lo guarda en import_mapfile_path.
+    Importación definitiva a DSpace/SEDICI vía Scripts API (tarea *pivot*).
 
     Entrada:
-      state["saf_output_path"]     — directorio SAF (salida Paso 8)
-      state["dspace_collection"]   — handle o ID de colección destino
-      state["import_mapfile_path"] — donde guardar el mapfile
-      state["import_validate_only"] — si True, dry-run sin importar (opcional)
+      state["saf_output_path"]           — directorio SAF
+      state["dspace_collection"]         — UUID de la colección destino
+      state["import_mapfile_path"]       — dónde guardar el mapfile
+      state["import_exclude_bitstreams"] — excluir bitstreams (default: True)
 
     Salida:
-      Sin cambios en el state (el mapfile se escribe en disco).
+      - Proceso COMPLETED → sin cambios en el estado (el mapfile se escribe en disco).
+      - Rechazo antes de crear el proceso o proceso FAILED → fatal `IMPORT_FAILED`.
+      - Sin respuesta confiable (50X o corte al lanzar, sin processId, timeout del
+        polling) → fatal `IMPORT_OUTCOME_UNKNOWN`: DSpace pudo haber importado ítems.
     """
-    import_cfg = DSpaceImportConfig(
-        saf_dir=state["saf_output_path"],
-        collection=state["dspace_collection"],
-        mapfile_path=state.get("import_mapfile_path", ""),
-        validate_only=state.get("import_validate_only") or False,
-        exclude_bitstreams=state.get("import_exclude_bitstreams") or True,
-    )
+    cfg = _build_import_config(state, validate_only=False)
 
-    if not _validate_preconditions(import_cfg):
-        return {}
+    try:
+        client = connect_dspace(read_dspace_credentials())
+    except (PermissionError, requests.RequestException) as exc:
+        if classify_dspace_error(exc) is None:
+            raise
+        # Todavía no se envió nada: no hubo efectos en DSpace
+        return _fatal("IMPORT_FAILED", _IMPORT_NODE, f"No se pudo autenticar en DSpace: {exc}")
 
-    dspace = _authenticate_dspace()
-    if dspace is None:
-        return {}
+    try:
+        run = run_import_process(client, cfg)
+    except requests.RequestException as exc:
+        kind = classify_dspace_error(exc)
+        if kind is None:
+            raise
+        if kind == "unavailable":
+            return _fatal(
+                "IMPORT_OUTCOME_UNKNOWN", _IMPORT_NODE,
+                f"Se perdió la respuesta de DSpace al lanzar la importación: {exc}. "
+                "Verificar en DSpace si se crearon ítems antes de reintentar.",
+            )
+        return _fatal("IMPORT_FAILED", _IMPORT_NODE, f"DSpace rechazó la importación: {exc}")
 
-    zip_bytes = _zip_saf(import_cfg.saf_dir)
-    if zip_bytes is None:
-        return {}
+    _save_mapfile(run.mapfile, cfg.mapfile_path)
 
-    proc_data = _launch_import(dspace, zip_bytes, import_cfg)
-    if proc_data is None:
-        return {}
-
-    process_id = str(proc_data.get("processId", ""))
-    if not process_id:
-        logger.error("[ImportToDSpace] No se obtuvo processId. Respuesta: %s", proc_data)
-        return {}
-
-    logger.info("[ImportToDSpace] Proceso iniciado con id=%s", process_id)
-
-    _poll_and_finalize(dspace, process_id, import_cfg)
-    return {}
-
-
-# ---------------------------------------------------------------------------
-# Helpers de validación y autenticación
-# ---------------------------------------------------------------------------
-
-def _validate_preconditions(cfg: DSpaceImportConfig) -> bool:
-    """Verifica que el directorio SAF y la colección estén configurados."""
-    if not os.path.isdir(cfg.saf_dir):
-        logger.error("[ImportToDSpace] Directorio SAF no encontrado: '%s'", cfg.saf_dir)
-        return False
-    if not cfg.collection:
-        logger.error("[ImportToDSpace] 'dspace_collection' no está definido en el estado.")
-        return False
-    return True
-
-
-def _authenticate_dspace():
-    """Instancia y autentica un DSpaceClient. Retorna None si falla."""
-    from mcps.dspace_mcp.src.dspace_client import DSpaceClient
-    from mcps.dspace_mcp.src.config import (
-        BASE_URL as dspace_base_url,
-        EMAIL as dspace_email,
-        PASSWORD as dspace_password,
-    )
-
-    base_url = (dspace_base_url or "").replace("host.docker.internal", "localhost")
-
-    if not dspace_email or not dspace_password:
-        logger.error(
-            "[ImportToDSpace] DSPACE_EMAIL y DSPACE_PASSWORD deben estar definidos "
-            "en el entorno o en el archivo .env del MCP."
+    if run.status == "FAILED":
+        return _fatal(
+            "IMPORT_FAILED", _IMPORT_NODE,
+            f"La importación falló (proceso {run.process_id}):\n{run.detail}",
         )
-        return None
-
-    dspace = DSpaceClient(base_url, dspace_email, dspace_password)
-    try:
-        dspace.login()
-    except Exception as exc:
-        logger.error("[ImportToDSpace] Error al autenticar en DSpace: %s", exc)
-        return None
-
-    return dspace
-
-
-# ---------------------------------------------------------------------------
-# Helpers de importación
-# ---------------------------------------------------------------------------
-
-def _zip_saf(saf_dir: str) -> Optional[bytes]:
-    """Comprime el directorio SAF en memoria. Retorna None si falla."""
-    from mcps.dspace_mcp.src.tools.import_tools import _zip_saf_directory
-
-    logger.info("[ImportToDSpace] Comprimiendo SAF: '%s'", saf_dir)
-    try:
-        zip_bytes = _zip_saf_directory(saf_dir)
-        logger.info("[ImportToDSpace] ZIP generado: %d bytes", len(zip_bytes))
-        return zip_bytes
-    except Exception as exc:
-        logger.error("[ImportToDSpace] Error al comprimir SAF: %s", exc)
-        return None
-
-
-def _launch_import(dspace: Any, zip_bytes: bytes, cfg: DSpaceImportConfig) -> Optional[dict]:
-    """Lanza el proceso de importación en DSpace. Retorna None si falla."""
-    import requests as _requests
-    from mcps.dspace_mcp.src.tools.import_tools import _launch_import_process
-
-    logger.info("[ImportToDSpace] Lanzando importación (colección: '%s')...", cfg.collection)
-    parameters = cfg.build_parameters()
-    try:
-        return _launch_import_process(dspace, zip_bytes, _ZIP_FILENAME, parameters)
-    except _requests.HTTPError as exc:
-        logger.error(
-            "[ImportToDSpace] Error al iniciar proceso: %s — %s",
-            exc.response.status_code, exc.response.text,
+    if run.status == "UNKNOWN":
+        return _fatal(
+            "IMPORT_OUTCOME_UNKNOWN", _IMPORT_NODE,
+            f"No se pudo confirmar el resultado de la importación (proceso {run.process_id}): "
+            f"{run.detail}. Verificar en DSpace si se crearon ítems antes de reintentar.",
         )
-        return None
 
-
-def _poll_and_finalize(dspace: Any, process_id: str, cfg: DSpaceImportConfig) -> None:
-    """Hace polling, descarga el mapfile y el log cuando el proceso termina."""
-    from mcps.dspace_mcp.src.tools.import_tools import (
-        _poll_until_done,
-        _get_process_files,
-        _download_file_by_type,
-    )
-
-    final_proc = _poll_until_done(dspace, process_id, timeout=_IMPORT_POLL_TIMEOUT)
-    if "error" in final_proc:
-        logger.error("[ImportToDSpace] %s", final_proc["error"])
-        return
-
-    final_status = final_proc.get("processStatus", "UNKNOWN")
-    logger.info("[ImportToDSpace] Proceso %s finalizado con estado: %s", process_id, final_status)
-
-    output_files = _get_process_files(dspace, process_id)
-    mapfile_content = _download_file_by_type(dspace, output_files, "mapfile")
-    log_content     = _download_file_by_type(dspace, output_files, "log")
-
-    _save_mapfile(mapfile_content, cfg.mapfile_path)
-
-    if final_status == "FAILED":
-        _log_failure_excerpt(log_content)
-        return
-
-    items_imported = len(mapfile_content.splitlines()) if mapfile_content else 0
+    items_imported = len(run.mapfile.splitlines()) if run.mapfile else 0
     logger.info(
         "[ImportToDSpace] Importación completada. %d ítem(s) importados a '%s'.",
         items_imported, cfg.collection,
     )
+    return {}
 
 
 def _save_mapfile(content: Optional[str], mapfile_path: str) -> None:
@@ -232,13 +228,3 @@ def _save_mapfile(content: Optional[str], mapfile_path: str) -> None:
     elif content:
         logger.info("[ImportToDSpace] Mapfile obtenido pero import_mapfile_path no definido.")
         logger.debug(content[:500])
-
-
-def _log_failure_excerpt(log_content: Optional[str]) -> None:
-    """Registra las últimas líneas del log de un proceso fallido."""
-    logger.error("[ImportToDSpace] La importación falló.")
-    if log_content:
-        lines = log_content.splitlines()
-        excerpt_lines = lines[-_LOG_EXCERPT_LINES:] if len(lines) > _LOG_EXCERPT_LINES else lines
-        excerpt = "\n".join(excerpt_lines)
-        logger.error("[ImportToDSpace] Últimas líneas del log:\n%s", excerpt)

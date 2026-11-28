@@ -12,7 +12,7 @@ Pipeline:
     → [gate]
     → CrosswalkDedupSubgraph (crosswalk + enriquecimiento opcional pre-dedup + deduplicación + reconciliación)
     → [gate]
-    → ExportSubgraph         (SAF + importación a DSpace)
+    → ExportSubgraph         (SAF + validación del destino + dry-run + aprobación + importación a DSpace)
     → FinalizePipeline       (fija pipeline_status según la finalización)
   END
 
@@ -68,7 +68,8 @@ from core.nodes.dedup_node import deduplicate                                   
 from core.nodes.reconciliation_node import metadata_reconciliation                 # noqa: F401
 from core.nodes.correction_node import metadata_corrections                        # noqa: F401
 from core.nodes.saf_node import generate_saf_to_import                            # noqa: F401
-from core.nodes.import_node import import_to_dspace                               # noqa: F401
+from core.nodes.dspace_target_node import validate_dspace_target                  # noqa: F401
+from core.nodes.import_node import dry_run_import, import_to_dspace               # noqa: F401
 from core.nodes.termination_node import finalize_pipeline                         # noqa: F401
 
 
@@ -88,7 +89,9 @@ PIPELINE_STEPS: list[tuple[str, str]] = [
     ("Paso 5 - MapToSediciFormat",             "MapToSediciFormat"),
     ("Paso 6 - MetadataCorrections",           "MetadataCorrections"),
     ("Paso 7 - GenerateSafToImport",           "GenerateSafToImport"),
-    ("Paso 8 - ImportToDspace",                "ImportToDspace"),
+    ("Paso 8a - ValidateDspaceTarget",         "ValidateDspaceTarget"),
+    ("Paso 8b - DryRunImport",                 "DryRunImport"),
+    ("Paso 8c - ImportToDspace",               "ImportToDspace"),
     ("Paso 9 - FinalizePipeline",              "FinalizePipeline"),
 ]
 """
@@ -96,6 +99,11 @@ Registro ordenado de los pasos individuales del pipeline con su nombre
 legible y el nombre del nodo. Se usa en tests y scripts de evaluación
 para ejecutar el pipeline hasta un punto determinado via
 ``run_pipeline_until_step``.
+
+Los nodos de HITL (DspaceTargetReview, ApproveImport) no figuran: llaman a
+``interrupt()``, que solo funciona dentro de un grafo compilado. Por eso,
+ejecutar paso a paso hasta ImportToDspace importa **sin pedir aprobación**;
+para validar sin importar, detenerse en DryRunImport.
 """
 
 
@@ -111,6 +119,8 @@ _NODE_FUNCTIONS: dict[str, callable] = {
     "MapToSediciFormat":             map_to_sedici_format,
     "MetadataCorrections":           metadata_corrections,
     "GenerateSafToImport":           generate_saf_to_import,
+    "ValidateDspaceTarget":          validate_dspace_target,
+    "DryRunImport":                  dry_run_import,
     "ImportToDspace":                import_to_dspace,
     "FinalizePipeline":              finalize_pipeline,
 }
@@ -175,6 +185,14 @@ def run_pipeline_until_step(state: dict, stop_after: str) -> dict[str, dict]:
             if node_err:
                 print(f"\n❌ [run_pipeline_until_step] El nodo '{node_name}' reportó un error funcional: {node_err}")
                 results[node_name]["__error__"] = node_err
+                break
+
+            # Una finalización o un error del destino en DSpace también cortan:
+            # el paso a paso no puede resolver el HITL que los atendería
+            stop_reason = state.get("termination") or state.get("dspace_target_error")
+            if stop_reason:
+                print(f"\n⛔ [run_pipeline_until_step] El nodo '{node_name}' detuvo el pipeline: {stop_reason}")
+                results[node_name]["__error__"] = str(stop_reason)
                 break
         except Exception as exc:
             import traceback

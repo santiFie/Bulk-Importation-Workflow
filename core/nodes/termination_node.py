@@ -45,6 +45,10 @@ PHASE_OF: dict[str, str] = {
     "MapToSediciFormat":             "Export",
     "MetadataCorrections":           "Export",
     "GenerateSafToImport":           "Export",
+    "ValidateDspaceTarget":          "Export",
+    "DspaceTargetReview":            "Export",
+    "DryRunImport":                  "Export",
+    "ApproveImport":                 "Export",
     "ImportToDspace":                "Export",
 }
 
