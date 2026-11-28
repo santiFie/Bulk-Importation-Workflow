@@ -42,6 +42,9 @@ from core.state import State  # noqa: F401
 from core.nodes.source_to_generic.node import (  # noqa: F401
     generate_source_crosswalk_config,
 )
+from core.nodes.target_crosswalk_agent.node import (
+    generate_sedici_target_crosswalk_config,
+)
 
 # Re-exportaciones de nodos del pipeline
 # Los módulos fuente están en core/nodes/*_node(s).py
