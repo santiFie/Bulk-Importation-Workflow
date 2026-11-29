@@ -152,6 +152,11 @@ def _interrupt(result) -> Optional[dict]:
     return interrupts[0].value if interrupts else None
 
 
+def _error_kind(payload: dict) -> str:
+    """Tipo de error que DspaceTargetReview muestra en su evidencia."""
+    return payload["evidence"][0]["items"]["Tipo de error"]
+
+
 # ---------------------------------------------------------------------------
 # Camino feliz y punto de no retorno
 # ---------------------------------------------------------------------------
@@ -164,10 +169,10 @@ async def test_import_runs_once_after_dry_run_and_approval(export_flow, fake_dsp
     """
     result = await export_flow(base_state)
 
-    assert _interrupt(result)["action_required"] == "approve_import"
+    assert _interrupt(result)["kind"] == "approve_import"
     assert fake_dspace.runs == [True]
 
-    result = await export_flow(Command(resume={"action": "approve"}))
+    result = await export_flow(Command(resume={"option_id": "approve"}))
 
     assert _interrupt(result) is None
     assert fake_dspace.runs == [True, False]
@@ -178,8 +183,8 @@ async def test_import_runs_once_after_dry_run_and_approval(export_flow, fake_dsp
 @pytest.mark.parametrize(
     ("collection", "resume", "expected_runs"),
     [
-        (VALID_COLLECTION, {"action": "reject"}, [True]),   # rechazo tras el dry-run
-        ("123456789/5", {"action": "abort"}, []),          # abort en el review del destino
+        (VALID_COLLECTION, {"option_id": "reject"}, [True]),   # rechazo tras el dry-run
+        ("123456789/5", {"option_id": "abort"}, []),          # abort en el review del destino
     ],
     ids=["reject_at_approval", "abort_at_target_review"],
 )
@@ -207,13 +212,13 @@ async def test_invalid_credentials_are_reread_from_env_on_retry(export_flow, fak
 
     result = await export_flow(base_state)
     payload = _interrupt(result)
-    assert payload["action_required"] == "dspace_target_review"
-    assert payload["error_type"] == "auth"
+    assert payload["kind"] == "dspace_target_review"
+    assert _error_kind(payload) == "auth"
 
     _write_env(env_file, GOOD_PASSWORD)
-    result = await export_flow(Command(resume={"action": "retry"}))
+    result = await export_flow(Command(resume={"option_id": "retry"}))
 
-    assert _interrupt(result)["action_required"] == "approve_import"
+    assert _interrupt(result)["kind"] == "approve_import"
     assert fake_dspace.runs == [True]
 
 
@@ -228,11 +233,11 @@ async def test_invalid_credentials_are_reread_from_env_on_retry(export_flow, fak
 async def test_operator_provides_new_collection(export_flow, fake_dspace, base_state, initial_collection, expected_error):
     """Colección inválida o inexistente → pausa → el operador da otro UUID y ese es el que se valida e importa."""
     result = await export_flow({**base_state, "dspace_collection": initial_collection})
-    assert _interrupt(result)["error_type"] == expected_error
+    assert _error_kind(_interrupt(result)) == expected_error
 
-    result = await export_flow(Command(resume={"action": "change_collection", "collection": OTHER_COLLECTION}))
+    result = await export_flow(Command(resume={"option_id": "change_collection", "values": {"collection": OTHER_COLLECTION}}))
 
-    assert _interrupt(result)["action_required"] == "approve_import"
+    assert _interrupt(result)["kind"] == "approve_import"
     assert result["dspace_collection"] == OTHER_COLLECTION
     assert fake_dspace.fetched[-1] == OTHER_COLLECTION
     assert fake_dspace.configs[-1].collection == OTHER_COLLECTION
@@ -243,10 +248,10 @@ async def test_invalid_review_response_asks_again(export_flow, fake_dspace, base
     """Una respuesta inválida en el review vuelve a preguntar (con feedback) en lugar de romper el grafo (H8)."""
     await export_flow({**base_state, "dspace_collection": "no-es-uuid"})
 
-    result = await export_flow(Command(resume={"action": "change_collection"}))  # falta el UUID
+    result = await export_flow(Command(resume={"option_id": "change_collection"}))  # falta el UUID
     payload = _interrupt(result)
 
-    assert payload["action_required"] == "dspace_target_review"
+    assert payload["kind"] == "dspace_target_review"
     assert "feedback" in payload
     assert fake_dspace.runs == []
 
@@ -260,9 +265,9 @@ async def test_dry_run_auth_error_returns_to_target_review(export_flow, fake_dsp
     result = await export_flow(base_state)
     payload = _interrupt(result)
 
-    assert payload["action_required"] == "dspace_target_review"
-    assert payload["error_type"] == "auth"
-    assert str(status) in payload["observation"]
+    assert payload["kind"] == "dspace_target_review"
+    assert _error_kind(payload) == "auth"
+    assert str(status) in payload["summary"]
 
 
 # ---------------------------------------------------------------------------

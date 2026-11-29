@@ -32,7 +32,7 @@ from core.clients.dspace_import_client import (
 )
 from core.nodes.dspace_target_node import dspace_unavailable, target_error
 from core.nodes.termination_node import build_termination
-from core.utils.hitl import ask_until_valid
+from core.utils.hitl import HitlOption, HitlRequest, KeyValueBlock, ask_human
 
 logger = logging.getLogger(__name__)
 
@@ -115,30 +115,13 @@ def approve_import(state: dict) -> dict[str, Any]:
     """
     HITL: el operador aprueba o rechaza la importación definitiva tras el dry-run.
 
-    Respuestas aceptadas en `Command(resume=...)`:
-      - {"action": "approve"}: se continúa a ImportToDspace.
-      - {"action": "reject"}:  finalización `human_abort`.
+    Respuestas aceptadas en `Command(resume=...)` (contrato de core/utils/hitl.py):
+      - {"option_id": "approve"}: se continúa a ImportToDspace.
+      - {"option_id": "reject"}:  finalización `human_abort`.
     """
-    payload = {
-        "action_required": "approve_import",
-        "observation": "El dry-run de la importación terminó sin errores.",
-        "collection": state.get("dspace_collection", ""),
-        "saf_output_path": state.get("saf_output_path", ""),
-        "options": [
-            {"id": "approve", "label": "Importar definitivamente a DSpace"},
-            {"id": "reject", "label": "Cancelar la importación del lote"},
-        ],
-    }
     logger.info("[ApproveImport] Pausando para aprobación de la importación definitiva...")
-    return ask_until_valid(payload, _parse_approval_response)
-
-
-def _parse_approval_response(response: Any) -> Optional[dict[str, Any]]:
-    """Traduce la respuesta del operador a una actualización del estado (None si es inválida)."""
-    action = response.get("action") if isinstance(response, dict) else None
-    if action == "approve":
-        return {}
-    if action == "reject":
+    response = ask_human(build_approval_request(state))
+    if response.option_id == "reject":
         return {
             "termination": build_termination(
                 kind="human_abort",
@@ -148,7 +131,31 @@ def _parse_approval_response(response: Any) -> Optional[dict[str, Any]]:
                 message="El operador rechazó la importación definitiva después del dry-run.",
             ),
         }
-    return None
+    return {}  # approve
+
+
+def build_approval_request(state: dict) -> HitlRequest:
+    """Arma la pregunta de ApproveImport."""
+    return HitlRequest(
+        kind="approve_import",
+        node=_APPROVE_NODE,
+        title="Aprobar la importación definitiva",
+        summary="El dry-run de la importación terminó sin errores.",
+        severity="warning",
+        evidence=[
+            KeyValueBlock(
+                title="Importación",
+                items={
+                    "Colección": state.get("dspace_collection", ""),
+                    "Paquete SAF": state.get("saf_output_path", ""),
+                },
+            ),
+        ],
+        options=[
+            HitlOption(id="approve", label="Importar definitivamente a DSpace", intent="primary"),
+            HitlOption(id="reject", label="Cancelar la importación del lote", intent="destructive"),
+        ],
+    )
 
 
 # ---------------------------------------------------------------------------

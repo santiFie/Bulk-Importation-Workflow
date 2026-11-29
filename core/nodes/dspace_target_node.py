@@ -20,10 +20,11 @@ from __future__ import annotations
 
 import logging
 import uuid
-from typing import Any, Optional
+from typing import Any
 
 import requests
 from langsmith import traceable
+from pydantic import BaseModel, ConfigDict, Field
 
 from core.clients.dspace_import_client import (
     classify_dspace_error,
@@ -33,7 +34,7 @@ from core.clients.dspace_import_client import (
 )
 from core.nodes.termination_node import build_termination
 from core.state import DspaceTargetError
-from core.utils.hitl import ask_until_valid
+from core.utils.hitl import HitlOption, HitlRequest, KeyValueBlock, ask_human
 
 logger = logging.getLogger(__name__)
 
@@ -117,43 +118,29 @@ def validate_dspace_target(state: dict) -> dict[str, Any]:
     return {"dspace_target_error": None}
 
 
+class ChangeCollectionFields(BaseModel):
+    """Campos de la opción `change_collection`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    collection: uuid.UUID = Field(title="UUID de la colección destino")
+
+
 @traceable(name="DspaceTargetReview", run_type="chain")
 def review_dspace_target(state: dict) -> dict[str, Any]:
     """
     HITL: el operador corrige las credenciales o la colección, o aborta.
 
-    Respuestas aceptadas en `Command(resume=...)`:
-      - {"action": "retry"}: el operador corrigió el .env; se vuelve a validar.
-      - {"action": "change_collection", "collection": "<uuid>"}: se valida la nueva colección.
-      - {"action": "abort"}: finalización `human_abort`.
+    Respuestas aceptadas en `Command(resume=...)` (contrato de core/utils/hitl.py):
+      - {"option_id": "retry"}: el operador corrigió el .env; se vuelve a validar.
+      - {"option_id": "change_collection", "values": {"collection": "<uuid>"}}: se valida la nueva colección.
+      - {"option_id": "abort"}: finalización `human_abort`.
     """
-    error: DspaceTargetError = state["dspace_target_error"]
-    payload = {
-        "action_required": "dspace_target_review",
-        "error_type": error["kind"],
-        "observation": error["message"],
-        "collection": state.get("dspace_collection", ""),
-        "options": [
-            {"id": "retry", "label": "Reintentar (después de corregir DSPACE_EMAIL/DSPACE_PASSWORD en el .env)"},
-            {"id": "change_collection", "label": "Indicar el UUID de otra colección (campo 'collection')"},
-            {"id": "abort", "label": "Cancelar la importación del lote"},
-        ],
-    }
-    logger.info("[DspaceTargetReview] Pausando para revisión humana: %s", error["message"])
-    return ask_until_valid(payload, _parse_review_response)
-
-
-def _parse_review_response(response: Any) -> Optional[dict[str, Any]]:
-    """Traduce la respuesta del operador a una actualización del estado (None si es inválida)."""
-    if not isinstance(response, dict):
-        return None
-    action = response.get("action")
-    if action == "retry":
-        return {}
-    if action == "change_collection":
-        collection = (response.get("collection") or "").strip()
-        return {"dspace_collection": collection} if collection else None
-    if action == "abort":
+    logger.info("[DspaceTargetReview] Pausando para revisión humana: %s", state["dspace_target_error"]["message"])
+    response = ask_human(build_review_request(state))
+    if response.option_id == "change_collection":
+        return {"dspace_collection": response.values["collection"]}
+    if response.option_id == "abort":
         return {
             "termination": build_termination(
                 kind="human_abort",
@@ -163,4 +150,40 @@ def _parse_review_response(response: Any) -> Optional[dict[str, Any]]:
                 message="El operador canceló la importación al revisar el destino en DSpace.",
             ),
         }
-    return None
+    return {}  # retry
+
+
+def build_review_request(state: dict) -> HitlRequest:
+    """Arma la pregunta de DspaceTargetReview a partir del error pendiente."""
+    error: DspaceTargetError = state["dspace_target_error"]
+    return HitlRequest(
+        kind="dspace_target_review",
+        node=_REVIEW_NODE,
+        title="Revisar el destino de la importación en DSpace",
+        summary=error["message"],
+        severity="error",
+        evidence=[
+            KeyValueBlock(
+                title="Destino",
+                items={
+                    "Tipo de error": error["kind"],
+                    "Detectado en": error["node"],
+                    "Colección": state.get("dspace_collection", ""),
+                },
+            ),
+        ],
+        options=[
+            HitlOption(
+                id="retry",
+                label="Reintentar",
+                description="Después de corregir DSPACE_EMAIL/DSPACE_PASSWORD en el .env.",
+                intent="primary",
+            ),
+            HitlOption(
+                id="change_collection",
+                label="Usar otra colección",
+                fields=ChangeCollectionFields,
+            ),
+            HitlOption(id="abort", label="Cancelar la importación del lote", intent="destructive"),
+        ],
+    )

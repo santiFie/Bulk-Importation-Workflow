@@ -69,7 +69,7 @@ async def _run_export_subgraph(state: State, approve: bool = False) -> dict:
     config = {"configurable": {"thread_id": "test-export-subgraph"}}
     final_state = await subgraph.ainvoke(state, config)
     if approve:
-        final_state = await subgraph.ainvoke(Command(resume={"action": "approve"}), config)
+        final_state = await subgraph.ainvoke(Command(resume={"option_id": "approve"}), config)
     return final_state
 
 
