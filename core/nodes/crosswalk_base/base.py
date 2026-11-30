@@ -43,6 +43,10 @@ class BaseCrosswalkGenerator(ABC):
     def generate_config(self, state: dict[str, Any]) -> dict[str, Any]:
         """
         Método plantilla que orquesta la generación de la configuración.
+
+        Se divide en dos tramos, `draft_config` y `finalize_config`, para que una
+        subclase pueda pausar entre ambos con un nodo HITL: así lo no determinista
+        (LLM) queda en el checkpoint antes de preguntar (H3).
         """
         # 1. Comprobar si ya existe un config utilizable
         existing = self.get_existing_config(state)
@@ -52,6 +56,16 @@ class BaseCrosswalkGenerator(ABC):
         # 2. Preparar el contexto de ejecución
         context = self.prepare_context(state)
 
+        draft = self.draft_config(context)
+        return self.finalize_config(draft, context)
+
+    def draft_config(self, context: dict[str, Any]) -> dict[str, Any]:
+        """
+        Pasos 3 a 7: mapeos y separadores.
+
+        Devuelve un borrador JSON-serializable, apto para guardarse en el estado:
+        {"det_mappings", "mappings", "remaining_cols", "settings"}.
+        """
         # 3. Mapeo determinista (Nivel 1)
         det_mappings, remaining_cols = self.map_deterministic(context)
 
@@ -68,9 +82,22 @@ class BaseCrosswalkGenerator(ABC):
         # 7. Resolución de separadores y delimitadores
         settings = self.resolve_separator_settings(all_mappings, context)
 
+        return {
+            "det_mappings": det_mappings,
+            "mappings": all_mappings,
+            "remaining_cols": remaining_cols,
+            "settings": settings,
+        }
+
+    def finalize_config(self, draft: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+        """Pasos 8 a 10: guardado, validación funcional (con reintento) y resultado."""
+        det_mappings = draft["det_mappings"]
+        remaining_cols = draft["remaining_cols"]
+        settings = draft["settings"]
+
         # 8. Guardado en disco
         output_path = context["output_config_path"]
-        config_path = self.save_config_file(all_mappings, settings, output_path)
+        config_path = self.save_config_file(draft["mappings"], settings, output_path)
 
         # 9. Validación funcional post-guardado (Hook)
         val_result = self.post_validate(config_path, context)

@@ -32,6 +32,8 @@ PHASE_OF: dict[str, str] = {
     "ValidateInputCSVs":             "Ingest",
     # CrosswalkDedupSubgraph
     "GenerateSourceCrosswalkConfig": "CrosswalkDedup",
+    "SeparatorRegexReview":          "CrosswalkDedup",
+    "FinalizeSourceCrosswalkConfig": "CrosswalkDedup",
     "MapSourceToGeneric":            "CrosswalkDedup",
     "BypassSourceCrosswalk":         "CrosswalkDedup",
     "EnrichmentSubgraph":            "CrosswalkDedup",
@@ -39,6 +41,7 @@ PHASE_OF: dict[str, str] = {
     "PreDedupSanitizer":             "CrosswalkDedup",
     "Deduplicate":                   "CrosswalkDedup",
     "DedupRecoveryNode":             "CrosswalkDedup",
+    "DedupHumanReview":              "CrosswalkDedup",
     "MetadataReconciliation":        "CrosswalkDedup",
     # ExportSubgraph
     "GenerateSediciTargetConfig":    "Export",

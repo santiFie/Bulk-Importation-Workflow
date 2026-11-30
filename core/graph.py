@@ -49,6 +49,7 @@ from core.subgraphs.ingest import build_ingest_subgraph
 # ---------------------------------------------------------------------------
 from core.state import State  # noqa: F401
 from core.nodes.source_to_generic.node import (  # noqa: F401
+    finalize_source_crosswalk_config,
     generate_source_crosswalk_config,
 )
 from core.nodes.target_crosswalk_agent.node import (
@@ -80,6 +81,7 @@ from core.nodes.termination_node import finalize_pipeline                       
 PIPELINE_STEPS: list[tuple[str, str]] = [
     ("Paso 0 - SetupWorkspace",                "SetupWorkspace"),
     ("Paso 1 - GenerateSourceCrosswalkConfig", "GenerateSourceCrosswalkConfig"),
+    ("Paso 1b - FinalizeSourceCrosswalkConfig", "FinalizeSourceCrosswalkConfig"),
     ("Paso 2a - MapSourceToGeneric",           "MapSourceToGeneric"),
     ("Paso 2b - MapSediciToGeneric",           "MapSediciToGeneric"),
     ("Paso 2c - PreDedupSanitizer",            "PreDedupSanitizer"),
@@ -100,16 +102,19 @@ legible y el nombre del nodo. Se usa en tests y scripts de evaluación
 para ejecutar el pipeline hasta un punto determinado via
 ``run_pipeline_until_step``.
 
-Los nodos de HITL (DspaceTargetReview, ApproveImport) no figuran: llaman a
-``interrupt()``, que solo funciona dentro de un grafo compilado. Por eso,
-ejecutar paso a paso hasta ImportToDspace importa **sin pedir aprobación**;
-para validar sin importar, detenerse en DryRunImport.
+Los nodos de HITL (SeparatorRegexReview, DedupHumanReview, DspaceTargetReview,
+ApproveImport) no figuran: llaman a ``interrupt()``, que solo funciona dentro de
+un grafo compilado. Por eso, ejecutar paso a paso hasta ImportToDspace importa
+**sin pedir aprobación**; para validar sin importar, detenerse en DryRunImport.
+Del mismo modo, FinalizeSourceCrosswalkConfig usa un regex desconocido sin
+validación humana (y sin guardarlo como conocido).
 """
 
 
 _NODE_FUNCTIONS: dict[str, callable] = {
     "SetupWorkspace":                setup_workspace,
     "GenerateSourceCrosswalkConfig": generate_source_crosswalk_config,
+    "FinalizeSourceCrosswalkConfig": finalize_source_crosswalk_config,
     "MapSourceToGeneric":            map_source_to_generic,
     "MapSediciToGeneric":            map_sedici_to_generic,
     "PreDedupSanitizer":             pre_dedup_sanitizer,

@@ -92,6 +92,7 @@ class State(TypedDict):
     
     # --- Paso 2: Crosswalk configs y outputs intermedios (Opcionales / Derivados) ---
     source_crosswalk_config: NotRequired[str]        # JSON de crosswalk para el repositorio origen → formato genérico (puede ser generado por agente)
+    source_crosswalk_draft: NotRequired[Optional[dict]]  # Borrador del crosswalk origen pendiente de SeparatorRegexReview / FinalizeSourceCrosswalkConfig
     sedici_crosswalk_config: NotRequired[str]        # JSON de crosswalk para SEDICI → formato genérico
     sedici_target_crosswalk_config: NotRequired[str] # JSON de crosswalk origen → formato SEDICI
 
@@ -102,6 +103,7 @@ class State(TypedDict):
     dedup_output_csv_path: NotRequired[str]         # CSV de resultado del deduplicador
     dedup_retry_count: NotRequired[int]             # Cantidad de reintentos ejecutados tras fallos
     dedup_recovery_diagnosis: NotRequired[dict]     # Diagnóstico del error y propuesta de recuperación
+    dedup_auto_repair_errors: NotRequired[list[str]]  # Errores de la autorreparación fallida (evidencia para DedupHumanReview)
     dedup_error: NotRequired[str]                  # Mensaje de error capturado en deduplicación
     applied_corrections: NotRequired[list[dict]]    # Registro de correcciones y normalizaciones aplicadas
 

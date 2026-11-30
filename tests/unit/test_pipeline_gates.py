@@ -107,6 +107,13 @@ async def test_crosswalk_dedup_stops_after_unresolved_dedup_error(monkeypatch, t
 
     monkeypatch.setattr(crosswalk_dedup_module, "dedup_recovery_node", failed_recovery)
 
+    # El operador no resuelve el error (por ejemplo, aborta)
+    def unresolved_review(state: dict) -> dict:
+        calls.append("DedupHumanReview")
+        return {}
+
+    monkeypatch.setattr(crosswalk_dedup_module, "dedup_human_review", unresolved_review)
+
     # Deduplicate real, con el cliente HTTP caído
     client = MagicMock()
     client.detect_duplicates.side_effect = RuntimeError("deduplicador no disponible")
@@ -127,7 +134,7 @@ async def test_crosswalk_dedup_stops_after_unresolved_dedup_error(monkeypatch, t
 
     assert calls == [
         "GenerateSourceCrosswalkConfig", "MapSourceToGeneric", "MapSediciToGeneric",
-        "PreDedupSanitizer", "DedupRecoveryNode",
+        "PreDedupSanitizer", "DedupRecoveryNode", "DedupHumanReview",
     ]
     assert client.detect_duplicates.call_count == 1
     assert "deduplicador no disponible" in result["node_errors"]["Deduplicate"]
