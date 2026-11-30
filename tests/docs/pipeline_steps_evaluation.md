@@ -366,8 +366,8 @@ Importa el SAF generado en el Paso 8 directamente a SEDICI/DSpace usando la **Sc
 **Parámetros DSpace relevantes:**
 - `-a` → add items (modo agregar)
 - `-z` → nombre del ZIP
-- `-c <collection>` → handle/ID de colección destino
-- `-v` → validate-only (dry-run, no importa realmente) — **activo en los tests**
+- `-c <collection>` → UUID de la colección destino
+- `-v` → validate-only (dry-run, no importa realmente) — lo usa siempre `DryRunImport` antes de la importación definitiva
 - `-x` → excluir bitstreams
 
 ---
@@ -433,9 +433,6 @@ state = {
     "umbral_seguro":   10,   # total < 10  → no duplicado → pasa al Paso 4
     "umbral_revision": 30,   # total < 30  → revisión manual
     # total >= 30             → descartado como duplicado
-
-    # Modo dry-run en Paso 9
-    "import_validate_only": True,   # True en tests; False en producción
 }
 ```
 

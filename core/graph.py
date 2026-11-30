@@ -9,9 +9,17 @@ Pipeline:
   START
     → SetupWorkspace         (inicialización del workspace y paths)
     → IngestSubgraph         (normaliza la fuente: CSV directo o PDFs en MinIO)
+    → [gate]
     → CrosswalkDedupSubgraph (crosswalk + enriquecimiento opcional pre-dedup + deduplicación + reconciliación)
-    → ExportSubgraph         (SAF + importación a DSpace)
+    → [gate]
+    → ExportSubgraph         (SAF + validación del destino + dry-run + aprobación + importación a DSpace)
+    → FinalizePipeline       (fija pipeline_status según la finalización)
   END
+
+Cada [gate] corta hacia FinalizePipeline si la fase dejó una finalización
+(state["termination"]) o errores sin resolver en state["node_errors"].
+El END de un subgrafo no es el END del pipeline: sin el gate, el grafo
+padre continuaría a la fase siguiente (hallazgo H1).
 
 Fuentes de entrada soportadas (via state["input_source_type"]):
   - "csv":       state["source_csv_path"] ya contiene el CSV listo.
@@ -33,6 +41,7 @@ from core.nodes.setup_node import setup_workspace
 from core.subgraphs.crosswalk_dedup import build_crosswalk_dedup_subgraph
 from core.subgraphs.enrichment import build_enrichment_subgraph
 from core.subgraphs.export import build_export_subgraph
+from core.subgraphs.gates import make_phase_gate
 from core.subgraphs.ingest import build_ingest_subgraph
 
 # ---------------------------------------------------------------------------
@@ -40,7 +49,11 @@ from core.subgraphs.ingest import build_ingest_subgraph
 # ---------------------------------------------------------------------------
 from core.state import State  # noqa: F401
 from core.nodes.source_to_generic.node import (  # noqa: F401
+    finalize_source_crosswalk_config,
     generate_source_crosswalk_config,
+)
+from core.nodes.target_crosswalk_agent.node import (
+    generate_sedici_target_crosswalk_config,
 )
 
 # Re-exportaciones de nodos del pipeline
@@ -56,7 +69,9 @@ from core.nodes.dedup_node import deduplicate                                   
 from core.nodes.reconciliation_node import metadata_reconciliation                 # noqa: F401
 from core.nodes.correction_node import metadata_corrections                        # noqa: F401
 from core.nodes.saf_node import generate_saf_to_import                            # noqa: F401
-from core.nodes.import_node import import_to_dspace                               # noqa: F401
+from core.nodes.dspace_target_node import validate_dspace_target                  # noqa: F401
+from core.nodes.import_node import dry_run_import, import_to_dspace               # noqa: F401
+from core.nodes.termination_node import finalize_pipeline                         # noqa: F401
 
 
 # ---------------------------------------------------------------------------
@@ -66,6 +81,7 @@ from core.nodes.import_node import import_to_dspace                             
 PIPELINE_STEPS: list[tuple[str, str]] = [
     ("Paso 0 - SetupWorkspace",                "SetupWorkspace"),
     ("Paso 1 - GenerateSourceCrosswalkConfig", "GenerateSourceCrosswalkConfig"),
+    ("Paso 1b - FinalizeSourceCrosswalkConfig", "FinalizeSourceCrosswalkConfig"),
     ("Paso 2a - MapSourceToGeneric",           "MapSourceToGeneric"),
     ("Paso 2b - MapSediciToGeneric",           "MapSediciToGeneric"),
     ("Paso 2c - PreDedupSanitizer",            "PreDedupSanitizer"),
@@ -75,19 +91,30 @@ PIPELINE_STEPS: list[tuple[str, str]] = [
     ("Paso 5 - MapToSediciFormat",             "MapToSediciFormat"),
     ("Paso 6 - MetadataCorrections",           "MetadataCorrections"),
     ("Paso 7 - GenerateSafToImport",           "GenerateSafToImport"),
-    ("Paso 8 - ImportToDspace",                "ImportToDspace"),
+    ("Paso 8a - ValidateDspaceTarget",         "ValidateDspaceTarget"),
+    ("Paso 8b - DryRunImport",                 "DryRunImport"),
+    ("Paso 8c - ImportToDspace",               "ImportToDspace"),
+    ("Paso 9 - FinalizePipeline",              "FinalizePipeline"),
 ]
 """
 Registro ordenado de los pasos individuales del pipeline con su nombre
 legible y el nombre del nodo. Se usa en tests y scripts de evaluación
 para ejecutar el pipeline hasta un punto determinado via
 ``run_pipeline_until_step``.
+
+Los nodos de HITL (SeparatorRegexReview, DedupHumanReview, DspaceTargetReview,
+ApproveImport) no figuran: llaman a ``interrupt()``, que solo funciona dentro de
+un grafo compilado. Por eso, ejecutar paso a paso hasta ImportToDspace importa
+**sin pedir aprobación**; para validar sin importar, detenerse en DryRunImport.
+Del mismo modo, FinalizeSourceCrosswalkConfig usa un regex desconocido sin
+validación humana (y sin guardarlo como conocido).
 """
 
 
 _NODE_FUNCTIONS: dict[str, callable] = {
     "SetupWorkspace":                setup_workspace,
     "GenerateSourceCrosswalkConfig": generate_source_crosswalk_config,
+    "FinalizeSourceCrosswalkConfig": finalize_source_crosswalk_config,
     "MapSourceToGeneric":            map_source_to_generic,
     "MapSediciToGeneric":            map_sedici_to_generic,
     "PreDedupSanitizer":             pre_dedup_sanitizer,
@@ -97,7 +124,10 @@ _NODE_FUNCTIONS: dict[str, callable] = {
     "MapToSediciFormat":             map_to_sedici_format,
     "MetadataCorrections":           metadata_corrections,
     "GenerateSafToImport":           generate_saf_to_import,
+    "ValidateDspaceTarget":          validate_dspace_target,
+    "DryRunImport":                  dry_run_import,
     "ImportToDspace":                import_to_dspace,
+    "FinalizePipeline":              finalize_pipeline,
 }
 """
 Mapeo de nombre de nodo a la función que lo implementa.
@@ -161,6 +191,14 @@ def run_pipeline_until_step(state: dict, stop_after: str) -> dict[str, dict]:
                 print(f"\n❌ [run_pipeline_until_step] El nodo '{node_name}' reportó un error funcional: {node_err}")
                 results[node_name]["__error__"] = node_err
                 break
+
+            # Una finalización o un error del destino en DSpace también cortan:
+            # el paso a paso no puede resolver el HITL que los atendería
+            stop_reason = state.get("termination") or state.get("dspace_target_error")
+            if stop_reason:
+                print(f"\n⛔ [run_pipeline_until_step] El nodo '{node_name}' detuvo el pipeline: {stop_reason}")
+                results[node_name]["__error__"] = str(stop_reason)
+                break
         except Exception as exc:
             import traceback
             print(f"\n❌ [run_pipeline_until_step] Error ejecutando nodo '{node_name}': {repr(exc)}")
@@ -184,7 +222,8 @@ async def create_graph(persistence_saver):
 
     Compila los subgrafos especializados y los compone en una
     secuencia lineal de fases: Ingestión, Crosswalk con Enriquecimiento
-    pre-deduplicación, y Exportación final a DSpace.
+    pre-deduplicación, y Exportación final a DSpace. Entre fases, un gate
+    corta hacia FinalizePipeline si la fase anterior no terminó bien.
 
     Args:
         persistence_saver: Checkpointer de LangGraph para persistencia de estado.
@@ -206,13 +245,23 @@ async def create_graph(persistence_saver):
     graph.add_node("IngestSubgraph",        ingest_sg)
     graph.add_node("CrosswalkDedupSubgraph",crosswalk_dedup_sg)
     graph.add_node("ExportSubgraph",        export_sg)
+    graph.add_node("FinalizePipeline",      finalize_pipeline)
 
-    # ── Aristas (secuencia lineal de fases) ────────────────────────────────
+    # ── Aristas (secuencia lineal de fases con gates entre ellas) ──────────
     graph.add_edge(START,                   "SetupWorkspace")
     graph.add_edge("SetupWorkspace",        "IngestSubgraph")
-    graph.add_edge("IngestSubgraph",        "CrosswalkDedupSubgraph")
-    graph.add_edge("CrosswalkDedupSubgraph","ExportSubgraph")
-    graph.add_edge("ExportSubgraph",        END)
+    graph.add_conditional_edges(
+        "IngestSubgraph",
+        make_phase_gate("CrosswalkDedupSubgraph", stop_node="FinalizePipeline"),
+        ["CrosswalkDedupSubgraph", "FinalizePipeline"],
+    )
+    graph.add_conditional_edges(
+        "CrosswalkDedupSubgraph",
+        make_phase_gate("ExportSubgraph", stop_node="FinalizePipeline"),
+        ["ExportSubgraph", "FinalizePipeline"],
+    )
+    graph.add_edge("ExportSubgraph",        "FinalizePipeline")
+    graph.add_edge("FinalizePipeline",      END)
 
     return graph.compile(
         checkpointer=persistence_saver,

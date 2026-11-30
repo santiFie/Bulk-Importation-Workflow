@@ -7,9 +7,9 @@ Verifica:
   3. Plomería e interfaces de invocación con el modelo estructurado.
   4. Lógica de orquestación del nodo LangGraph (dedup_recovery_node):
      - Flujo de autorreparación exitosa (commit transaccional, actualización de estado).
-     - Flujo de rollback ante fallo de validación y derivación a HITL.
-     - Flujo directo a HITL (interrupt) para decisiones no autorreparables o ambiguas.
-     - Despacho de acciones humanas al ActionHandlerRegistry.
+     - Flujo de rollback ante fallo de validación y derivación a DedupHumanReview.
+     - Derivación directa a DedupHumanReview para decisiones no autorreparables o ambiguas.
+     - Ninguno de los dos casos llama a interrupt(): eso queda en DedupHumanReview (H3).
 """
 
 from __future__ import annotations
@@ -240,7 +240,6 @@ def test_dedup_recovery_node_auto_repair_success(
     assert result["dedup_recovery_diagnosis"]["strategy"] == "value_mapping"
 
 
-@patch("core.agent.dedup_recovery.agent.interrupt")
 @patch("core.agent.dedup_recovery.agent.CsvTransaction")
 @patch("core.agent.dedup_recovery.agent.invoke_recovery_agent")
 @patch("core.agent.dedup_recovery.agent.retrieve_relevant_episodes")
@@ -248,12 +247,12 @@ def test_dedup_recovery_node_auto_repair_rollback_on_invalid_validation(
     mock_retrieve,
     mock_invoke,
     mock_tx_cls,
-    mock_interrupt,
 ):
     """
     Verifica que si la autorreparación produce un CSV corrupto o inválido:
       - Se ejecuta rollback de la transacción.
-      - Se invoca interrupt() delegando al operador humano.
+      - Se guardan la decisión y los errores de validación para DedupHumanReview.
+      - El error de deduplicación sigue pendiente.
     """
     mock_retrieve.return_value = []
     decision = RecoveryDecision(
@@ -272,8 +271,6 @@ def test_dedup_recovery_node_auto_repair_rollback_on_invalid_validation(
     # Validación falla (ej. pérdida de columnas)
     mock_tx_instance.validate.return_value = MagicMock(is_valid=False, errors=["Columnas perdidas"])
 
-    mock_interrupt.return_value = {"action": "abort"}
-
     state = {
         "node_errors": {"Deduplicate": "Error en fecha"},
         "source_name": "scopus",
@@ -290,27 +287,24 @@ def test_dedup_recovery_node_auto_repair_rollback_on_invalid_validation(
 
     mock_tx_instance.rollback.assert_called_once()
     mock_tx_instance.commit.assert_not_called()
-    mock_interrupt.assert_called_once()
-    assert result.get("node_errors", {}).get("Deduplicate") is not None
+    assert result == {
+        "dedup_recovery_diagnosis": decision.model_dump(),
+        "dedup_auto_repair_errors": ["Columnas perdidas"],
+    }
 
 
-@patch("core.agent.dedup_recovery.agent.ActionHandlerRegistry")
-@patch("core.agent.dedup_recovery.agent.interrupt")
 @patch("core.agent.dedup_recovery.agent.CsvTransaction")
 @patch("core.agent.dedup_recovery.agent.invoke_recovery_agent")
 @patch("core.agent.dedup_recovery.agent.retrieve_relevant_episodes")
-def test_dedup_recovery_node_non_autorepairable_triggers_direct_interrupt(
+def test_dedup_recovery_node_non_autorepairable_defers_to_human_review(
     mock_retrieve,
     mock_invoke,
     mock_tx_cls,
-    mock_interrupt,
-    mock_registry_cls,
 ):
     """
     Verifica que ante una decisión ambigua o manual_review:
       - NO intente autorreparar ni abrir transacciones sobre el CSV.
-      - Emita inmediatamente interrupt() con la información estructurada.
-      - Despache la acción resultante al manejador de ActionHandlerRegistry.
+      - Guarde la decisión en el estado para DedupHumanReview, sin errores de autorreparación.
     """
     mock_retrieve.return_value = []
     decision = RecoveryDecision(
@@ -323,11 +317,6 @@ def test_dedup_recovery_node_non_autorepairable_triggers_direct_interrupt(
     )
     mock_invoke.return_value = decision
 
-    mock_interrupt.return_value = {"action": "abort"}
-    mock_handler = MagicMock()
-    mock_handler.handle.return_value = {"aborted": True}
-    mock_registry_cls.get.return_value = mock_handler
-
     state = {
         "node_errors": {"Deduplicate": "Fallo ambiguo"},
         "source_name": "crossref",
@@ -337,16 +326,8 @@ def test_dedup_recovery_node_non_autorepairable_triggers_direct_interrupt(
 
     res = dedup_recovery_node(state)
 
-    # No debe abrir transacción
     mock_tx_cls.assert_not_called()
-
-    # Debe pausar vía interrupt
-    mock_interrupt.assert_called_once()
-    interrupt_payload = mock_interrupt.call_args[0][0]
-    assert interrupt_payload["action_required"] == "dedup_error_review"
-    assert interrupt_payload["affected_column"] == "date"
-    assert interrupt_payload["diagnosis"] == "Conflicto de años ambiguo"
-
-    # Debe despachar al handler 'abort'
-    mock_registry_cls.get.assert_called_once_with("abort")
-    assert res == {"aborted": True}
+    assert res == {
+        "dedup_recovery_diagnosis": decision.model_dump(),
+        "dedup_auto_repair_errors": [],
+    }

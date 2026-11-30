@@ -23,6 +23,33 @@ DEFAULT_CONFIGS_DIR = os.path.abspath(
 )
 
 
+class PipelineTermination(TypedDict):
+    """
+    Finalización de una fase que detiene el pipeline.
+
+    La escriben los nodos que detectan la condición (o FinalizePipeline,
+    si una fase terminó con errores sin resolver) y la leen los gates
+    entre fases.
+    """
+
+    kind: Literal["fatal", "human_abort", "empty_batch"]
+    code: str      # Código estable, ej. "UNRESOLVED_NODE_ERROR"
+    phase: str     # Fase que terminó: "Ingest", "CrosswalkDedup" o "Export"
+    node: str      # Nodo que originó la finalización
+    message: str   # Texto legible para el operador
+
+
+class DspaceTargetError(TypedDict):
+    """
+    Problema con el destino de la importación que el operador puede resolver
+    en el HITL de DspaceTargetReview (credenciales o colección).
+    """
+
+    kind: Literal["auth", "collection_not_found", "invalid_collection"]
+    node: str      # Nodo que lo detectó: "ValidateDspaceTarget" o "DryRunImport"
+    message: str   # Texto legible para el operador
+
+
 class State(TypedDict):
     """
     Estado compartido del pipeline de importación a SEDICI.
@@ -38,8 +65,7 @@ class State(TypedDict):
     repository_csv_path: str          # CSV exportado de SEDICI (ej. export_10915_all.csv)
     source_csv_path: str              # CSV de ítems a importar (ej. result-14531-Romero.csv)
     source_name: str                  # Nombre del repositorio origen, ej. "unlp_doaj"
-    dspace_collection: str            # Handle o ID de la colección destino en SEDICI (ej. "123456789/5")
-    import_validate_only: bool        # Si es True, solo valida la importación sin efectuar cambios permanentes
+    dspace_collection: str            # UUID de la colección destino en SEDICI (ej. "556c4151-fbb8-4b3a-84b5-d2a8eb12a19f")
     input_source_type: Literal["csv", "pdf_minio"]  # Tipo de fuente: CSV directo o PDFs en MinIO
 
     # --- MinIO ---
@@ -53,6 +79,7 @@ class State(TypedDict):
     # --- Control del Pipeline ---
     pipeline_status: NotRequired[Literal["running", "paused_for_review", "failed", "completed"]]
     node_errors: NotRequired[dict[str, str]]      # {nombre_nodo: descripción_del_error}
+    termination: NotRequired[PipelineTermination] # Finalización que detiene el pipeline en el borde de una fase
 
     # --- Directorio de Ejecución (Workspace) ---
     workspace_dir: NotRequired[str]   # Ruta de la carpeta del lote: runs/{source_name}_{fecha}_{cant}
@@ -65,6 +92,7 @@ class State(TypedDict):
     
     # --- Paso 2: Crosswalk configs y outputs intermedios (Opcionales / Derivados) ---
     source_crosswalk_config: NotRequired[str]        # JSON de crosswalk para el repositorio origen → formato genérico (puede ser generado por agente)
+    source_crosswalk_draft: NotRequired[Optional[dict]]  # Borrador del crosswalk origen pendiente de SeparatorRegexReview / FinalizeSourceCrosswalkConfig
     sedici_crosswalk_config: NotRequired[str]        # JSON de crosswalk para SEDICI → formato genérico
     sedici_target_crosswalk_config: NotRequired[str] # JSON de crosswalk origen → formato SEDICI
 
@@ -75,6 +103,7 @@ class State(TypedDict):
     dedup_output_csv_path: NotRequired[str]         # CSV de resultado del deduplicador
     dedup_retry_count: NotRequired[int]             # Cantidad de reintentos ejecutados tras fallos
     dedup_recovery_diagnosis: NotRequired[dict]     # Diagnóstico del error y propuesta de recuperación
+    dedup_auto_repair_errors: NotRequired[list[str]]  # Errores de la autorreparación fallida (evidencia para DedupHumanReview)
     dedup_error: NotRequired[str]                  # Mensaje de error capturado en deduplicación
     applied_corrections: NotRequired[list[dict]]    # Registro de correcciones y normalizaciones aplicadas
 
@@ -93,5 +122,6 @@ class State(TypedDict):
 
     # --- Paso 9: Importación a DSpace ---
     import_mapfile_path: NotRequired[str]           # Path local donde se guardará el mapfile generado por DSpace
-    import_exclude_bitstreams: NotRequired[bool]    # Si es True, excluye bitstreams del proceso de importación
+    import_exclude_bitstreams: NotRequired[bool]    # Si es True (default), excluye bitstreams del proceso de importación
+    dspace_target_error: NotRequired[Optional[DspaceTargetError]]  # Error de credenciales o colección pendiente de HITL
     

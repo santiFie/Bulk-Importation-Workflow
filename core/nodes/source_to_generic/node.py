@@ -7,6 +7,18 @@ SourceToGenericCrosswalkGenerator:
   - Fase 2: Detección de separador multivalor (Python-first + ReAct + HITL).
   - Fase 3: Construcción y serialización del archivo de configuración JSON.
   - Fase 4: Validación funcional determinista con CrosswalkClient y feedback para reintento.
+
+Si el agente ReAct propone un regex desconocido, la generación se parte en tres
+nodos para que el operador lo valide:
+
+  GenerateSourceCrosswalkConfig ──regex conocido / sin multivaluados──→ MapSourceToGeneric
+        └── regex desconocido → SeparatorRegexReview (HITL) → FinalizeSourceCrosswalkConfig
+
+Al reanudar un `interrupt()`, LangGraph re-ejecuta el nodo entero. Si las fases
+1 y 2 (LLM, Crossref) estuvieran en el mismo nodo que el `interrupt()`, cada
+reanudación podría proponer otro regex, o ninguno, y la respuesta del operador
+se aplicaría a una pregunta que no vio o se descartaría (H3). Por eso el
+borrador queda en el estado (`source_crosswalk_draft`) antes de preguntar.
 """
 
 import csv as _csv_mod
@@ -20,10 +32,11 @@ from langchain_core.messages import SystemMessage, ToolMessage
 from langchain_core.tools import tool, BaseTool
 from langchain_core.language_models.chat_models import BaseChatModel
 from langsmith import traceable
-from langgraph.types import interrupt
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from core.utils.config import config
 from core.utils.get_local_model import FallbackLLM
+from core.utils.hitl import CodeBlock, HitlOption, HitlRequest, TableBlock, ask_human
 from core.utils.prompt_loader import load_agent_prompt
 from core.nodes.crosswalk_base.models import CrosswalkColumnMapping
 from core.nodes.crosswalk_base.base import BaseCrosswalkGenerator
@@ -191,6 +204,32 @@ def _phase2b_react_regex(
 # Implementación del Generador Template Method
 # ---------------------------------------------------------------------------
 
+def build_separator_settings(separator_info: dict[str, str], file_delimiter: str) -> dict[str, Any]:
+    """Arma la sección de settings del config a partir del separador resuelto."""
+    settings: dict[str, Any] = {
+        "replace_separator": "|",
+        "file_delimiter": file_delimiter,
+    }
+    if separator_info["type"] == "regex":
+        settings["original_separator"] = "||"
+        settings["separator_regex"] = separator_info["value"]
+    else:
+        settings["original_separator"] = separator_info.get("value") or "||"
+    return settings
+
+
+def _build_separator_review(regex: str, column: str, head_rows: list[dict]) -> dict[str, Any]:
+    """Propuesta para SeparatorRegexReview: el regex y cómo separa las muestras."""
+    compiled = re.compile(regex)
+    samples = []
+    for row in head_rows:
+        val = row.get(_find_column(column, row) or column, "").strip()
+        if val:
+            tokens = [t.strip() for t in compiled.split(val) if t and t.strip()]
+            samples.append({"original": val, "tokens": tokens})
+    return {"proposed_regex": regex, "column": column, "samples": samples}
+
+
 class SourceToGenericCrosswalkGenerator(BaseCrosswalkGenerator):
     """
     Generador de crosswalk hacia el esquema genérico (Paso 2a).
@@ -328,7 +367,12 @@ class SourceToGenericCrosswalkGenerator(BaseCrosswalkGenerator):
         mappings: list[dict[str, Any]],
         context: dict[str, Any],
     ) -> dict[str, Any]:
-        """Fase 2: Detección Python-first, ReAct fallback y HITL interrupt."""
+        """
+        Fase 2: Detección Python-first y ReAct fallback.
+
+        Si el ReAct propone un regex desconocido, lo usa como propuesta y deja en
+        `context["separator_review"]` lo que SeparatorRegexReview le muestra al operador.
+        """
         head_rows = context["head_rows"]
         csv_path = context["csv_path"]
         file_delimiter = context["file_delimiter"]
@@ -372,50 +416,27 @@ class SourceToGenericCrosswalkGenerator(BaseCrosswalkGenerator):
             )
 
             if detected_regex:
-                if not is_known_regex(detected_regex):
-                    compiled = re.compile(detected_regex)
-                    samples_report = []
-                    for row in head_rows:
-                        val = row.get(_find_column(multi_value_cols[0], row) or multi_value_cols[0], "").strip()
-                        if val:
-                            tokens = [t.strip() for t in compiled.split(val) if t and t.strip()]
-                            samples_report.append({"original": val, "tokens": tokens})
-
-                    print("[HITL] Regex desconocido detectado. Pausando para validación humana...")
-                    human_response = interrupt({
-                        "action_required": "validate_regex",
-                        "proposed_regex": detected_regex,
-                        "column": multi_value_cols[0],
-                        "samples": samples_report,
-                    })
-
-                    if human_response.get("status") == "accepted":
-                        final_regex = human_response.get("regex", detected_regex)
-                        separator_info = {"type": "regex", "value": final_regex}
-                        print(f"[Fase 2b] Regex final tras HITL: {final_regex!r}")
-                        save_custom_regex(final_regex)
-                    else:
-                        separator_info = {"type": "literal", "value": "||"}
-                        print("[Fase 2b] Humano rechazó el regex; usando fallback '||'")
-                else:
-                    separator_info = {"type": "regex", "value": detected_regex}
+                separator_info = {"type": "regex", "value": detected_regex}
+                if is_known_regex(detected_regex):
                     print(f"[Fase 2b] Regex aprobado (ya conocido): {detected_regex!r}")
+                else:
+                    # Se usa como propuesta; SeparatorRegexReview pide la validación humana
+                    print("[HITL] Regex desconocido detectado. Queda pendiente de validación humana.")
+                    context["separator_review"] = _build_separator_review(
+                        detected_regex, multi_value_cols[0], head_rows,
+                    )
             else:
                 separator_info = {"type": "literal", "value": "||"}
                 print("[Fase 2b] Sin resultado; usando fallback '||'")
 
-        # Armar diccionario de configuración de separadores
-        settings: dict[str, Any] = {
-            "replace_separator": "|",
-            "file_delimiter": file_delimiter,
-        }
-        if separator_info["type"] == "regex":
-            settings["original_separator"] = "||"
-            settings["separator_regex"] = separator_info["value"]
-        else:
-            settings["original_separator"] = separator_info.get("value") or "||"
+        return build_separator_settings(separator_info, file_delimiter)
 
-        return settings
+    def restore_context(self, state: dict[str, Any], draft: dict[str, Any]) -> dict[str, Any]:
+        """Reconstruye el contexto de un borrador guardado (CSV aumentado incluido)."""
+        augmented_path = draft.get("augmented_path")
+        context = self.prepare_context({**state, "source_csv_path": augmented_path or state["source_csv_path"]})
+        context["augmented_path"] = augmented_path
+        return context
 
     def post_validate(self, config_path: str, context: dict[str, Any]) -> Optional[dict[str, Any]]:
         """Fase 4: Validación funcional determinista (sin LLM) con CrosswalkClient."""
@@ -468,7 +489,129 @@ def generate_source_crosswalk_config(state: dict[str, Any]) -> dict[str, Any]:
     mapping LLM → detección Python → construcción config → validación determinista.
 
     Returns:
-        dict con source_crosswalk_config actualizado (path al JSON generado).
+        dict con source_crosswalk_config actualizado (path al JSON generado), o
+        `source_crosswalk_draft` si un regex desconocido requiere validación humana.
+        No llama a `interrupt()` (H3).
     """
     generator = SourceToGenericCrosswalkGenerator()
-    return generator.generate_config(state)
+    existing = generator.get_existing_config(state)
+    if existing:
+        return existing
+
+    context = generator.prepare_context(state)
+    draft = generator.draft_config(context)
+    if context.get("separator_review"):
+        return {
+            "source_crosswalk_draft": {
+                **draft,
+                "augmented_path": context["augmented_path"],
+                "separator_review": context["separator_review"],
+            },
+        }
+    return generator.finalize_config(draft, context)
+
+
+class RegexFields(BaseModel):
+    """Campos de la opción `edit` de SeparatorRegexReview."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    regex: str = Field(min_length=1, title="Regex del separador")
+
+    @field_validator("regex")
+    @classmethod
+    def _must_compile(cls, value: str) -> str:
+        try:
+            re.compile(value)
+        except re.error as exc:
+            raise ValueError(f"El regex no compila: {exc}") from exc
+        return value
+
+
+@traceable(name="SeparatorRegexReview", run_type="chain")
+def review_separator_regex(state: dict[str, Any]) -> dict[str, Any]:
+    """
+    HITL: el operador valida el regex del separador que propuso el agente.
+
+    La propuesta se lee del borrador guardado en el estado, así que la que se
+    aplica es siempre la que vio el operador. Respuestas aceptadas en
+    `Command(resume=...)` (contrato de core/utils/hitl.py):
+      - {"option_id": "accept"}: se usa el regex propuesto.
+      - {"option_id": "edit", "values": {"regex": "<regex>"}}: se usa el regex del operador.
+      - {"option_id": "reject"}: se usa el separador literal '||'.
+
+    Un regex aceptado o editado se guarda en la base global de regex conocidos.
+    """
+    draft = state["source_crosswalk_draft"]
+    review = draft["separator_review"] 
+    print("[HITL] Pausando para validación humana del regex...")
+    response = ask_human(build_regex_review_request(review))
+
+    if response.option_id == "accept":
+        final_regex: Optional[str] = review["proposed_regex"]
+    elif response.option_id == "edit":
+        final_regex = response.values["regex"]
+    else:
+        final_regex = None
+
+    if final_regex:
+        separator_info = {"type": "regex", "value": final_regex}
+        print(f"[Fase 2b] Regex final tras HITL: {final_regex!r}")
+        save_custom_regex(final_regex)
+    else:
+        separator_info = {"type": "literal", "value": "||"}
+        print("[Fase 2b] Humano rechazó el regex; usando fallback '||'")
+
+    settings = build_separator_settings(separator_info, draft["settings"]["file_delimiter"])
+    return {"source_crosswalk_draft": {**draft, "settings": settings, "separator_review": None}}
+
+
+def build_regex_review_request(review: dict[str, Any]) -> HitlRequest:
+    """Arma la pregunta de SeparatorRegexReview a partir de la propuesta guardada."""
+    return HitlRequest(
+        kind="validate_regex",
+        node="SeparatorRegexReview",
+        title="Validar el separador de valores múltiples",
+        summary=(
+            f"El agente propuso un regex desconocido para separar los valores de la columna "
+            f"'{review['column']}'. Revisá cómo separa las muestras."
+        ),
+        severity="warning",
+        evidence=[
+            CodeBlock(title="Regex propuesto", code=review["proposed_regex"], language="regex"),
+            TableBlock(
+                title="Muestras separadas con el regex",
+                columns=["Valor original", "Valores separados"],
+                rows=[[sample["original"], " | ".join(sample["tokens"])] for sample in review["samples"]],
+            ),
+        ],
+        options=[
+            HitlOption(id="accept", label="Usar el regex propuesto", intent="primary"),
+            HitlOption(id="edit", label="Usar otro regex", fields=RegexFields),
+            HitlOption(id="reject", label="Usar el separador literal '||'"),
+        ],
+    )
+
+
+@traceable(name="FinalizeSourceCrosswalkConfig", run_type="tool")
+def finalize_source_crosswalk_config(state: dict[str, Any]) -> dict[str, Any]:
+    """
+    Paso 1b — Guarda y valida el config a partir del borrador de GenerateSourceCrosswalkConfig.
+
+    Si no hay borrador (el config ya se generó en el paso anterior), no hace nada.
+    En la ejecución paso a paso (`run_pipeline_until_step`) no hay HITL: si la
+    propuesta sigue pendiente, se usa el regex propuesto sin guardarlo en la base
+    global de regex conocidos.
+    """
+    draft = state.get("source_crosswalk_draft")
+    if not draft:
+        return {}
+    if draft.get("separator_review"):
+        logger.warning(
+            "[FinalizeSourceCrosswalkConfig] Regex %r sin validación humana: se usa sin guardarlo.",
+            draft["separator_review"]["proposed_regex"],
+        )
+
+    generator = SourceToGenericCrosswalkGenerator()
+    context = generator.restore_context(state, draft)
+    return {**generator.finalize_config(draft, context), "source_crosswalk_draft": None}
