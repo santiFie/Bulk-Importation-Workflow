@@ -20,3 +20,5 @@ site/
 docs/architecture/*
 docs/manejo_errores/*
 docs/investigacion/*
+# Empaquetado (pip install -e .)
+*.egg-info/

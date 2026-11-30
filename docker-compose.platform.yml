@@ -1,0 +1,91 @@
+# Plataforma web (api + worker + PostgreSQL) en desarrollo.
+#
+# Está separado de docker-compose.yml (MCPs) para que `make up` no cambie.
+# Uso: `make platform-up` (ver docs/platform/desarrollo.md).
+#
+#   postgres  →  localhost:5433  (5432 suele estar ocupado por el Postgres de DSpace)
+#   api       →  http://localhost:8000
+#   worker    →  sin puertos; consume la cola de Procrastinate
+
+name: sedici-platform
+
+x-app: &app
+  build:
+    context: .
+    dockerfile: deploy/docker/app.Dockerfile
+  image: sedici-platform-app:dev
+  environment:
+    APP_DATABASE_URL: postgresql+psycopg://platform:platform@postgres:5432/platform
+    APP_ALLOWED_ORIGIN: ${APP_ALLOWED_ORIGIN:-http://localhost:8000}
+    APP_SESSION_COOKIE_SECURE: "false"
+    # En desarrollo el límite por IP es más alto: todas las requests llegan
+    # desde la misma IP (el gateway de Docker) y los tests de integración
+    # inician muchas sesiones. En producción queda el default (5).
+    APP_LOGIN_MAX_ATTEMPTS_PER_IP_PER_MINUTE: ${APP_LOGIN_MAX_ATTEMPTS_PER_IP_PER_MINUTE:-120}
+    PYTHONPATH: /app
+  # Bind-mount del código: los cambios se ven sin reconstruir la imagen.
+  volumes:
+    - ./apps:/app/apps
+    - ./packages:/app/packages
+    - ./alembic.ini:/app/alembic.ini:ro
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: platform
+      POSTGRES_PASSWORD: platform
+      POSTGRES_DB: platform
+    ports:
+      - "5433:5432"
+    volumes:
+      - platform-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U platform -d platform"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  # Aplica las migraciones y termina. api y worker esperan a que salga con 0.
+  migrate:
+    <<: *app
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    <<: *app
+    command: ["uvicorn", "apps.api.main:app", "--host", "0.0.0.0", "--port", "8000",
+              "--reload", "--reload-dir", "apps", "--reload-dir", "packages"]
+    ports:
+      - "8000:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  worker:
+    <<: *app
+    # watchfiles reinicia el worker cuando cambia el código (solo en desarrollo).
+    command: ["watchfiles", "--filter", "python",
+              "procrastinate --app=apps.worker.main.app worker --concurrency=2",
+              "apps", "packages"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+volumes:
+  platform-pgdata:
+
+# Subred explícita: con muchos proyectos de Docker en la misma máquina, los
+# pools por defecto se agotan ("all predefined address pools have been fully
+# subnetted"). Si choca con otra red, cambiala con APP_DOCKER_SUBNET.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${APP_DOCKER_SUBNET:-10.61.0.0/24}
