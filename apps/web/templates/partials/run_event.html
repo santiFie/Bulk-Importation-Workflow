@@ -1,0 +1,15 @@
+<li class="event event-{{ event.type }}" id="event-{{ event.id }}">
+  <time>{{ event.created_at | dt }}</time>
+  <span class="event-type">{{ event.type }}</span>
+  <span class="event-body">
+    {%- if event.type == 'status' -%}
+      Estado: {{ event.payload.status | status_label }}
+    {%- elif event.type in ('log', 'error') -%}
+      {{ event.payload.message }}
+    {%- elif event.type == 'progress' -%}
+      {{ event.payload.message or (event.payload.step ~ ' / ' ~ event.payload.total) }}
+    {%- else -%}
+      <code>{{ event.payload | tojson }}</code>
+    {%- endif -%}
+  </span>
+</li>
