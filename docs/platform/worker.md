@@ -88,7 +88,7 @@ Solo conviene reintentar cuando la tarea es **idempotente**, es decir, cuando ej
 
 - Ante `SIGINT`/`SIGTERM`, el worker deja de tomar jobs nuevos y espera a que terminen los que están en curso (*graceful shutdown*).
 - Si se mata de golpe (`SIGKILL`, OOM), el job queda en `doing`. Procrastinate detecta workers caídos por su *heartbeat* y permite reintentar esos jobs.
-- **Limitación actual:** en ese caso el run asociado queda en `running` en nuestra tabla `runs`. La fase 2 suma una tarea periódica que marca como fallidos los runs huérfanos.
+- Nuestra tabla `runs` no se entera sola: el run asociado queda en `running` (o en `queued`, si el worker murió antes de empezar). Para las importaciones, `detect_orphan_runs` lo marca como `interrupted` (ver «Runs huérfanos» en la §5).
 
 En desarrollo el worker corre bajo `watchfiles`, que lo reinicia cuando cambia código en `apps/` o `packages/`. El reinicio corta el job en curso: es solo para desarrollo.
 
@@ -157,6 +157,15 @@ async def diagnostic_run(run_id: str, user_id: str, steps: int = 5, fail: bool =
 ### Runs huérfanos
 
 `detect_orphan_runs` corre cada minuto (`@queue_app.periodic`) en el worker liviano. Busca jobs de `bulk_import` en `doing` cuyo worker no manda heartbeat hace más de `APP_STALLED_WORKER_SECONDS` (60): el run pasa a `interrupted` (retomable) o a `failed` si murió dentro de `ImportToDspace`, y el job se cierra como fallido. Lo usa la plataforma porque un worker que muere de golpe (OOMKilled) no puede marcar su propio run.
+
+La regla está en `packages.platform.imports.orphan_outcome`:
+
+| Estado del run | ¿Hay otro job del run en cola (`todo`)? | Qué hace |
+|---|---|---|
+| `running` | — | `interrupted`, o `failed` si murió en `ImportToDspace` |
+| `queued` | No | `interrupted`: el worker tomó el job y murió antes de marcar el run como `running`. Sin esto el run quedaría en `queued` para siempre |
+| `queued` | Sí | Nada: el job colgado es uno viejo (el worker murió después de pausar el run y alguien ya respondió). El job nuevo corre cuando se libera el lock `run:{id}` |
+| Otro | — | Nada: el run ya está cerrado o en pausa |
 
 **Un solo umbral para dos mecanismos.** Procrastinate también decide cuándo un worker está muerto: cada worker, **al arrancar**, borra las filas de los workers sin heartbeat hace más de `stalled_worker_timeout`. Sus jobs quedan con `worker_id = NULL`, y la consulta de jobs colgados los informa sin mirar el tiempo. Si ese valor (30 s por defecto) fuera menor que `APP_STALLED_WORKER_SECONDS`, el umbral real sería el menor. Por eso `queue_app` fija `worker_defaults` con los mismos valores de la configuración:
 

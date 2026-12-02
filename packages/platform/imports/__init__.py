@@ -32,6 +32,30 @@ NON_RESUMABLE_MESSAGE = (
 )
 
 
+def orphan_outcome(status: str, current_node: str | None, *, has_queued_job: bool) -> tuple[str, bool] | None:
+    """
+    Qué hacer con el run de un job colgado (D14-C): `(mensaje, resumable)` o None si no se toca.
+
+    - `running`: el worker murió en medio del tramo. Se retoma salvo que haya
+      muerto dentro de un nodo no idempotente (N4).
+    - `queued` sin otro job en cola: el worker tomó el job y murió antes de
+      marcar el run como `running` (el tramo no llegó a empezar). Sin esto el
+      run quedaría en `queued` para siempre, sin job que lo ejecute.
+    - `queued` con otro job en cola: el job colgado es uno viejo (por ejemplo,
+      el worker murió después de dejar el run en pausa y alguien ya respondió).
+      El job nuevo va a correr cuando se libere el lock: no se toca.
+    - Cualquier otro estado: el run ya está cerrado o en pausa.
+    """
+    if status == "running":
+        message = f"El worker del pipeline dejó de responder durante el nodo {current_node or '(desconocido)'}."
+        if current_node in NON_RESUMABLE_NODES:
+            return f"{message}\n{NON_RESUMABLE_MESSAGE}", False
+        return message, True
+    if status == "queued" and not has_queued_job:
+        return "El worker del pipeline tomó el job pero dejó de responder antes de empezar el tramo.", True
+    return None
+
+
 class ImportParams(BaseModel):
     """Parámetros del formulario de importación (decisión D15)."""
 

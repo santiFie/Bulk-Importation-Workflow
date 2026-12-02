@@ -307,6 +307,13 @@ async def resolve_approval(
         raise FlowError(" ".join(errors), 422)
 
     response = {"option_id": option_id, "values": values}
+    # Se bloquea la fila del run recién acá (después de guardar los archivos) y se
+    # vuelve a mirar su estado: si alguien lo canceló mientras tanto, no se reanuda.
+    run = await _lock_run(db, run)
+    if run.status != RunStatus.WAITING_APPROVAL:
+        for path in saved:
+            path.unlink(missing_ok=True)
+        raise FlowError("El run no está esperando una respuesta.", 409)
     if not await approvals.resolve(db, approval, resolved_by=user.id, response=response):
         for path in saved:
             path.unlink(missing_ok=True)
@@ -331,13 +338,28 @@ async def resolve_approval(
 # ─── Cancelar, retomar y artefactos ───────────────────────────────────────────
 
 
+async def _lock_run(db: AsyncSession, run: Run) -> Run:
+    """
+    Vuelve a leer el run con la fila bloqueada (`SELECT ... FOR UPDATE`) hasta el commit.
+
+    Cancelar, responder un HITL y «Retomar» cambian el estado del run según el
+    estado que leen: con la fila bloqueada, dos acciones a la vez sobre el mismo
+    run se ejecutan una después de la otra y la segunda ve el estado que dejó la
+    primera (por ejemplo, no se reanuda un run que otra persona acaba de cancelar).
+    """
+    locked = await runs.get_run_for_update(db, run.id)
+    if locked is None:
+        raise FlowError("Run no encontrado.", 404)
+    return locked
+
+
 async def _get_manageable_import(db: AsyncSession, user: CurrentUser, run_id: uuid.UUID) -> Run:
     run = await get_visible_run(db, user, run_id)
     if run.kind != BULK_IMPORT_KIND:
         raise FlowError("Solo se pueden cancelar o retomar importaciones.", 400)
     if not user.has_permission(WORKFLOW_BULK_IMPORT_RUN):
         raise FlowError("No tenés permiso para gestionar importaciones.", 403)
-    return run
+    return await _lock_run(db, run)
 
 
 async def cancel_import(db: AsyncSession, *, user: CurrentUser, run_id: uuid.UUID, ip: str | None = None) -> Run:

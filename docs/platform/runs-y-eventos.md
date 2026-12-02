@@ -49,6 +49,7 @@ stateDiagram-v2
   failed --> queued: requeue («Retomar», si resumable)
   interrupted --> queued: requeue («Retomar»)
   queued --> failed: no se pudo encolar / usuario inactivo
+  queued --> interrupted: interrupt_run (el worker murió antes de empezar)
   succeeded --> [*]
   cancelled --> [*]
 ```

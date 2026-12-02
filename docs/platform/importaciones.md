@@ -107,6 +107,7 @@ stateDiagram-v2
   running --> cancelled: termination human_abort (rechazo en un HITL)
   running --> failed: termination fatal / excepción
   running --> interrupted: el worker murió (sin heartbeat)
+  queued --> interrupted: el worker murió antes de empezar el tramo
   failed --> queued: «Retomar» (si resumable)
   interrupted --> queued: «Retomar»
 ```
@@ -140,7 +141,8 @@ Además, el worker guarda en `runs.current_node` el último nodo que empezó: lo
 ## 7. Retomar y runs huérfanos
 
 - **«Retomar»** (`POST /runs/{id}/resume`): vuelve a poner el run en cola y encola `bulk_import_resume` con `resume = None`. El grafo continúa desde el último checkpoint: solo se re-ejecuta el nodo que falló, no los HITL ya respondidos.
-- **Runs huérfanos** (`detect_orphan_runs`, cada minuto en el worker liviano): si el worker-pipeline muere de golpe (OOMKilled, reinicio del contenedor) no puede marcar su propio run. El chequeo busca los jobs de la cola `bulk_import` en `doing` cuyo worker no manda heartbeat hace más de `APP_STALLED_WORKER_SECONDS` (60), marca el run como `interrupted` (o `failed` si murió en `ImportToDspace`) y cierra el job como fallido. El umbral es el mismo que usa Procrastinate para dar de baja workers (`worker_defaults`, ver [worker.md](worker.md) §5). Si el tramo seguía vivo, al terminar no pisa el estado: deja un aviso en la bitácora y «Retomar» continúa desde el checkpoint.
+- **Runs huérfanos** (`detect_orphan_runs`, cada minuto en el worker liviano): si el worker-pipeline muere de golpe (OOMKilled, reinicio del contenedor) no puede marcar su propio run. El chequeo busca los jobs de la cola `bulk_import` en `doing` cuyo worker no manda heartbeat hace más de `APP_STALLED_WORKER_SECONDS` (60), marca el run como `interrupted` (o `failed` si murió en `ImportToDspace`) y cierra el job como fallido. El umbral es el mismo que usa Procrastinate para dar de baja workers (`worker_defaults`, ver [worker.md](worker.md) §5). Si el tramo seguía vivo, al terminar no pisa el estado: deja un aviso en la bitácora y «Retomar» continúa desde el checkpoint. También marca `interrupted` un run que quedó en `queued` porque el worker murió antes de empezar el tramo, salvo que ya tenga otro job en cola (ver [worker.md](worker.md), «Runs huérfanos»).
+- **Acciones a la vez sobre el mismo run:** cancelar, responder un HITL y «Retomar» bloquean la fila del run (`SELECT ... FOR UPDATE`) antes de cambiar su estado. Si dos personas actúan a la vez, la segunda ve el estado que dejó la primera: por ejemplo, responder un HITL de un run que otra persona acaba de cancelar devuelve `409` y no encola la reanudación.
 - En desarrollo, `watchfiles` reinicia el worker-pipeline al cambiar el código: un run en curso queda `interrupted` y se puede retomar.
 
 La bandeja de revisiones (permisos, render de cada `HitlRequest`, validación de respuestas) está en [hitl.md](hitl.md).

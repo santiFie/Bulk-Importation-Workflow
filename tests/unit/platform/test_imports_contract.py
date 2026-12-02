@@ -9,7 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 from packages.platform.artifacts import ArtifactStore
-from packages.platform.imports import ImportParams, build_graph_input, classify_final_state
+from packages.platform.imports import ImportParams, build_graph_input, classify_final_state, orphan_outcome
 
 COLLECTION = "556c4151-fbb8-4b3a-84b5-d2a8eb12a19f"
 
@@ -76,3 +76,35 @@ def test_final_state_maps_to_run_status(values, expected):
     if expected == "cancelled":
         assert message == "rechazada"
     assert "outcome" in result
+
+
+# ─── Runs huérfanos (detect_orphan_runs) ──────────────────────────────────────
+
+
+def test_orphan_running_run_is_resumable():
+    message, resumable = orphan_outcome("running", "Deduplicate", has_queued_job=False)
+    assert resumable is True
+    assert "Deduplicate" in message
+
+
+def test_orphan_running_inside_import_to_dspace_is_not_resumable():
+    message, resumable = orphan_outcome("running", "ImportToDspace", has_queued_job=False)
+    assert resumable is False
+    assert "DSpace" in message
+
+
+def test_orphan_queued_run_without_another_job_is_interrupted():
+    # El worker tomó el job y murió antes de marcar el run como running.
+    message, resumable = orphan_outcome("queued", "ImportToDspace", has_queued_job=False)
+    assert resumable is True  # el tramo no llegó a empezar: el nodo anterior no cuenta
+    assert "antes de empezar" in message
+
+
+def test_orphan_queued_run_with_a_newer_job_is_left_alone():
+    # Job viejo colgado; el run ya se volvió a encolar y su job nuevo espera el lock.
+    assert orphan_outcome("queued", None, has_queued_job=True) is None
+
+
+@pytest.mark.parametrize("status", ["waiting_approval", "succeeded", "failed", "cancelled", "interrupted"])
+def test_orphan_closed_or_paused_runs_are_left_alone(status):
+    assert orphan_outcome(status, "Deduplicate", has_queued_job=False) is None

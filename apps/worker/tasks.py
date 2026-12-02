@@ -23,10 +23,10 @@ from procrastinate.jobs import Status
 from packages.platform.auth.service import load_current_user
 from packages.platform.config import get_settings
 from packages.platform.db.session import session_scope
-from packages.platform.imports import NON_RESUMABLE_MESSAGE, NON_RESUMABLE_NODES
+from packages.platform.imports import orphan_outcome
 from packages.platform.queue import BULK_IMPORT_QUEUE, DIAGNOSTIC_TASK, MAINTENANCE_QUEUE, RUNS_QUEUE, queue_app
 from packages.platform.runs import service as runs
-from packages.platform.runs.models import RunEventType, RunStatus
+from packages.platform.runs.models import RunEventType
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +96,8 @@ async def detect_orphan_runs(context: JobContext, timestamp: int) -> None:
     mandar heartbeats. Este chequeo busca esos jobs, marca el run como
     `interrupted` (se puede retomar desde el último checkpoint) o `failed` si
     murió dentro de un nodo no idempotente (N4), y cierra el job como fallido.
+    También cubre el run que quedó en `queued` porque el worker murió antes de
+    empezar el tramo (ver `orphan_outcome`).
     """
     seconds = get_settings().stalled_worker_seconds
     job_manager = context.app.job_manager
@@ -103,15 +105,14 @@ async def detect_orphan_runs(context: JobContext, timestamp: int) -> None:
     for job in stalled:
         run_id = (job.task_kwargs or {}).get("run_id")
         if run_id:
+            queued_jobs = await job_manager.list_jobs_async(lock=f"run:{run_id}", status=Status.TODO.value)
             async with session_scope() as session:
                 run = await runs.get_run_for_update(session, uuid.UUID(run_id))
-                if run is not None and run.status == RunStatus.RUNNING:
-                    resumable = run.current_node not in NON_RESUMABLE_NODES
-                    message = (
-                        f"El worker del pipeline dejó de responder durante el nodo {run.current_node or '(desconocido)'}."
-                    )
-                    if not resumable:
-                        message = f"{message}\n{NON_RESUMABLE_MESSAGE}"
+                outcome = None
+                if run is not None:
+                    outcome = orphan_outcome(run.status, run.current_node, has_queued_job=bool(list(queued_jobs)))
+                if run is not None and outcome is not None:
+                    message, resumable = outcome
                     await runs.interrupt_run(session, run, message, resumable=resumable)
                     logger.warning("Run %s huérfano: %s", run_id, message)
         assert job.id is not None
