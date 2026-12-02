@@ -33,6 +33,7 @@ La suite unitaria abarca los siguientes dominios arquitectónicos:
   - **[agent/](agent/README.md):** Agente reactivo de recuperación de errores, transacciones atómicas `CsvTransaction`, arnés de pruebas del curador (`test_metadata_curator_harness.py`) y evaluación de estrategias de curación sin LLM real.
   - **[enrichers/](enrichers/README.md):** Clientes de consulta a APIs bibliográficas con payloads emulados (Crossref, OpenAlex, OpenLibrary).
   - **[memory/](memory/README.md):** Almacenamiento y recuperación jerárquica de episodios de error (CBR - Case-Based Reasoning).
+  - `test_async_blocking_calls.py` (raíz): ningún `async def` de `core/` hace I/O bloqueante (MinIO, `httpx`, `requests`, `time.sleep`) fuera de un `await`, porque congelaría el event loop del worker.
   - **[platform/](platform/README.md):** Plataforma web (API FastAPI, vistas Jinja, auth, permisos, CSRF y SSE) sin base de datos ni red.
 
 ---
