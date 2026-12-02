@@ -192,3 +192,42 @@ def test_pre_dedup_sanitizer_all_quarantined(tmp_path: Path):
     assert "node_errors" in result
     assert "PreDedupSanitizer" in result["node_errors"]
 
+
+
+def test_quarantine_keeps_pending_rows_from_curation(tmp_path: Path):
+    """
+    En la ingesta de PDFs, CurateMetadata escribe primero sus pendientes en el mismo
+    archivo: el sanitizer agrega sus filas sin pisarlas, y re-ejecutarlo (por ejemplo,
+    al retomar un run) no las duplica.
+    """
+    gen_csv = tmp_path / "generic_source.csv"
+    pd.DataFrame({
+        "id": ["1", "2"],
+        "title": ["Doc 1", "Doc 2"],
+        "date": ["2020", ""],
+        "type": ["Articulo", "Articulo"],
+    }).to_csv(gen_csv, index=False)
+
+    pending_csv = tmp_path / "pending_to_review.csv"
+    pd.DataFrame({"id": ["pdf_9"], "title": [""], "curation_reason": ["sin_datos"]}).to_csv(pending_csv, index=False)
+
+    state = {
+        "workspace_dir": str(tmp_path),
+        "generic_source_csv_path": str(gen_csv),
+        "pending_to_review_csv_path": str(pending_csv),
+        "applied_corrections": [],
+    }
+
+    pre_dedup_sanitizer(state)
+    df_pending = pd.read_csv(pending_csv, dtype=str)
+
+    assert list(df_pending["id"]) == ["pdf_9", "2"]
+    assert df_pending.loc[0, "curation_reason"] == "sin_datos"
+    assert df_pending.loc[1, "quarantine_reason"] == "Campo obligatorio 'date' ausente"
+
+    # Re-ejecución sobre el mismo lote: la fila ya segregada no se duplica
+    pd.DataFrame({
+        "id": ["2"], "title": ["Doc 2"], "date": [""], "type": ["Articulo"],
+    }).to_csv(gen_csv, index=False)
+    pre_dedup_sanitizer(state)
+    assert len(pd.read_csv(pending_csv, dtype=str)) == 2

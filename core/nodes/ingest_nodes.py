@@ -47,9 +47,14 @@ def route_input_source(state: State) -> str:
 # ---------------------------------------------------------------------------
 
 @traceable(name="PDFIngest", run_type="chain")
-async def pdf_ingest_node(state: State) -> dict[str, Any]:
+def pdf_ingest_node(state: State) -> dict[str, Any]:
     """
     Nodo PDFIngest — Descarga PDFs desde MinIO y extrae sus metadatos.
+
+    Es síncrono a propósito: el cliente de MinIO y `httpx.post` bloquean (hasta
+    120 s por PDF). Como `def`, LangGraph lo ejecuta en un thread pool y el event
+    loop del proceso sigue libre (en el worker de la plataforma, para mandar los
+    heartbeats de Procrastinate). Como `async def` sin `await`, congelaba el loop.
 
     Flujo interno:
       1. Lista los objetos PDF en minio_bucket/minio_prefix vía MinIO SDK.
@@ -82,11 +87,13 @@ async def pdf_ingest_node(state: State) -> dict[str, Any]:
     )
 
     # ── 1. Configurar MinIO Client ───────────────────────────────────────────
+    if not config.MINIO_ENDPOINT:
+        raise ValueError("[PDFIngest] MINIO_ENDPOINT no está definido en el entorno (ej. 'localhost:9003').")
     minio_client = Minio(
-        "localhost:9003",
+        config.MINIO_ENDPOINT,
         access_key=config.MINIO_ROOT_USER,
         secret_key=config.MINIO_ROOT_PASSWORD,
-        secure=False
+        secure=config.MINIO_SECURE,
     )
 
     # Verificar existencia del bucket

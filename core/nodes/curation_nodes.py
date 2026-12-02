@@ -30,7 +30,7 @@ from core.agent.metadata_curator_agent import (
     parsear_respuesta_agente,
 )
 from core.state import State
-from core.utils.config import config
+from core.utils.config import PROJECT_ROOT, config
 from core.utils.heuristic_detectors import triar_registros
 from core.utils.text_fixers import aplicar_correctores_programaticos
 from langsmith import traceable
@@ -88,12 +88,20 @@ class CurationResult:
     stats: CurationStats = field(default_factory=CurationStats)
 
     def to_state_update(self, output_csv: str, pending_csv: str | None) -> dict[str, Any]:
-        """Genera el dict de actualización del State de LangGraph."""
-        return {
+        """
+        Genera el dict de actualización del State de LangGraph.
+
+        Sin pendientes no se devuelve `pending_to_review_csv_path`: un `None` borraría
+        del estado la ruta configurada y los nodos siguientes (PreDedupSanitizer)
+        escribirían su cuarentena en la ruta por defecto.
+        """
+        update: dict[str, Any] = {
             "curated_csv_path": output_csv,
-            "pending_to_review_csv_path": pending_csv,
             "curation_stats": self.stats.to_dict(),
         }
+        if pending_csv:
+            update["pending_to_review_csv_path"] = pending_csv
+        return update
 
 
 # ---------------------------------------------------------------------------
@@ -529,13 +537,17 @@ async def curate_metadata_node(state: State) -> dict[str, Any]:
       2. Directamente desde un CSV existente: también lee `source_csv_path`.
 
     En ambos casos, el CSV curado se escribe en `workspace_dir/curated_from_pdfs.csv`
-    y se actualiza `state["curated_csv_path"]` con esa ruta.
+    y se actualiza `state["curated_csv_path"]` con esa ruta. Los ítems pendientes de
+    revisión van a `state["pending_to_review_csv_path"]` si viene definido (la
+    plataforma lo apunta a `artifacts/`) o, si no, a `workspace_dir/pending_to_review.csv`.
 
     Raises:
         ValueError: Si `source_csv_path` no está definido en el estado.
     """
     source_csv = state.get("source_csv_path", "")
-    workspace_dir = state.get("workspace_dir", "/tmp")
+    # Sin workspace (invocación directa, fuera del pipeline) se usa la raíz del
+    # proyecto: un directorio temporal se perdería al reiniciar la máquina
+    workspace_dir = state.get("workspace_dir") or PROJECT_ROOT
 
     if not source_csv:
         raise ValueError(
@@ -547,12 +559,13 @@ async def curate_metadata_node(state: State) -> dict[str, Any]:
         logger.error("[CurateMetadata] CSV fuente no encontrado: '%s'", source_csv)
         return {
             "curated_csv_path": source_csv,
-            "pending_to_review_csv_path": None,
             "curation_stats": {"error": f"CSV no encontrado: {source_csv}"},
         }
 
     output_csv = os.path.join(workspace_dir, "curated_from_pdfs.csv")
-    pending_csv = os.path.join(workspace_dir, "pending_to_review.csv")
+    pending_csv = state.get("pending_to_review_csv_path") or os.path.join(
+        workspace_dir, "pending_to_review.csv"
+    )
 
     logger.info(
         "[CurateMetadata] Iniciando curación. CSV fuente: '%s', umbral: %.2f",
@@ -566,7 +579,6 @@ async def curate_metadata_node(state: State) -> dict[str, Any]:
         CsvHandler.write([], output_csv)
         return {
             "curated_csv_path": output_csv,
-            "pending_to_review_csv_path": None,
             "curation_stats": CurationStats().to_dict(),
         }
 

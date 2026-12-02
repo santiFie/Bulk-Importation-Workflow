@@ -176,6 +176,27 @@ def infer_missing_date(row: Any) -> tuple[str, bool]:
     return "", False
 
 
+def _append_pending(df_new: pd.DataFrame, pending_csv: str) -> None:
+    """
+    Agrega registros a la cuarentena sin pisar los que ya estaban.
+
+    En la ingesta de PDFs, CurateMetadata escribe primero sus pendientes en el
+    mismo archivo. Las columnas se alinean por nombre (las que falten quedan
+    vacías) y se descartan filas idénticas, por si el nodo se re-ejecuta al
+    retomar un run.
+    """
+    if os.path.isfile(pending_csv) and os.path.getsize(pending_csv) > 0:
+        df_existing = pd.read_csv(pending_csv, dtype=str)
+        # Vacío y NaN se escriben igual en el CSV: se igualan para que drop_duplicates los compare bien
+        df_new = (
+            pd.concat([df_existing, df_new], ignore_index=True)
+            .fillna("")
+            .astype(str)
+            .drop_duplicates()
+        )
+    df_new.to_csv(pending_csv, index=False)
+
+
 @traceable(name="PreDedupSanitizer", run_type="chain")
 def pre_dedup_sanitizer(state: dict) -> dict[str, Any]:
     """
@@ -383,7 +404,7 @@ def pre_dedup_sanitizer(state: dict) -> dict[str, Any]:
                 df_pending_source["quarantine_reason"] = [
                     reasons[list(df_quarantine.index).index(i)] for i in valid_src_indices
                 ]
-                df_pending_source.to_csv(pending_csv, index=False)
+                _append_pending(df_pending_source, pending_csv)
 
                 # Excluir las filas en cuarentena del CSV fuente para MetadataReconciliation
                 df_src_clean = df_src_full.drop(index=valid_src_indices)
@@ -393,9 +414,9 @@ def pre_dedup_sanitizer(state: dict) -> dict[str, Any]:
                     "[PreDedupSanitizer] Error al escribir pending_to_review desde fuente: %s",
                     exc,
                 )
-                df_quarantine.to_csv(pending_csv, index=False)
+                _append_pending(df_quarantine, pending_csv)
         else:
-            df_quarantine.to_csv(pending_csv, index=False)
+            _append_pending(df_quarantine, pending_csv)
 
         logger.warning(
             "[PreDedupSanitizer] ⚠️ %d registro(s) con campos críticos ausentes fueron segregados a '%s'.",
