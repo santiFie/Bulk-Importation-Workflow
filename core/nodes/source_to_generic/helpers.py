@@ -229,7 +229,12 @@ _REGEX_STRATEGIES: list[tuple] = [
 ]
 _LITERAL_CANDIDATES: list[str] = ["||", "|", ";;", ";", ",,", ",", "."]
 
-CUSTOM_REGEX_FILE = Path(__file__).parent / "custom_regexes.json"
+# Archivo de regex aprobados por humanos: CUSTOM_REGEX_FILE (en Docker, en el
+# volumen compartido /data/shared/) o, si no está definida, junto a este módulo.
+CUSTOM_REGEX_FILE = Path(
+    os.getenv("CUSTOM_REGEX_FILE")
+    or Path(__file__).parent / "custom_regexes.json"
+)
 
 def get_all_regex_strategies() -> list[tuple]:
     """Combina los regex hardcodeados con los aprobados dinámicamente por humanos."""
@@ -265,7 +270,8 @@ def save_custom_regex(pattern: str) -> None:
             pass
             
     customs.append({"pattern": pattern})
-    
+
+    CUSTOM_REGEX_FILE.parent.mkdir(parents=True, exist_ok=True)
     with open(CUSTOM_REGEX_FILE, "w", encoding="utf-8") as f:
         json.dump(customs, f, indent=2, ensure_ascii=False)
 

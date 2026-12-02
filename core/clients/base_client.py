@@ -23,8 +23,6 @@ from core.utils.config import config
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_BASE_URL = "http://localhost:8000"
-
 
 class JwtRestClientError(Exception):
     """Excepción base para errores de los clientes REST JWT."""
@@ -78,8 +76,8 @@ class JwtRestClient(ABC):
         return "/api/auth/login/"
 
     def _default_base_url(self) -> str:
-        """URL base por defecto, configurable via CROSSWALK_API_URL."""
-        return getattr(config, "CROSSWALK_API_URL", _DEFAULT_BASE_URL).rstrip("/")
+        """URL base tomada de CROSSWALK_API_URL (sin valor por defecto)."""
+        return (getattr(config, "CROSSWALK_API_URL", "") or "").rstrip("/")
 
     # ------------------------------------------------------------------
     # API pública: autenticación
@@ -135,7 +133,18 @@ class JwtRestClient(ABC):
     # ------------------------------------------------------------------
 
     def _url(self, path: str) -> str:
-        """Construye la URL completa para un path dado."""
+        """
+        Construye la URL completa para un path dado.
+
+        Raises:
+            JwtRestClientError: si no hay URL base configurada. Se valida acá y no
+                en el constructor para que el error ocurra dentro del manejo de
+                errores del nodo, que crea el cliente antes de su `try`.
+        """
+        if not self.base_url:
+            raise self.error_class(
+                "URL del backend no configurada. Definí CROSSWALK_API_URL en el entorno."
+            )
         return f"{self.base_url}{path}"
 
     def _poll_until(

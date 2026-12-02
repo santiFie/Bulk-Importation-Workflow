@@ -25,8 +25,12 @@ from core.memory.episodic_memory.models import (
 
 logger = logging.getLogger(__name__)
 
-# Directorio por defecto de persistencia en el repositorio
-DEFAULT_EPISODIC_DIR = Path(__file__).resolve().parents[3] / "data" / "episodic_memory" / "chroma_db"
+# Directorio de persistencia: EPISODIC_MEMORY_DIR (en Docker, un volumen) o, si no
+# está definida, data/episodic_memory/chroma_db dentro del repositorio
+DEFAULT_EPISODIC_DIR = Path(
+    os.getenv("EPISODIC_MEMORY_DIR")
+    or Path(__file__).resolve().parents[3] / "data" / "episodic_memory" / "chroma_db"
+)
 COLLECTION_NAME = "episodic_error_memory"
 EMBEDDING_MODEL_NAME = "all-MiniLM-L6-v2"
 
