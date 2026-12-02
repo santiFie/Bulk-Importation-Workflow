@@ -20,53 +20,23 @@ from typing import Any
 import pandas as pd
 
 from core.state import State
+# Las reglas de columnas se comparten con la api de la plataforma, que valida
+# los archivos subidos antes de encolar el run (packages/csv_rules).
+from packages.csv_rules import (
+    DOI_EXACT_CANDIDATES,
+    DOI_PREFIX_CANDIDATES,
+    ID_EXACT_CANDIDATES,
+    ID_PREFIX_CANDIDATES,
+    SEDICI_ID_HINT,
+    SEDICI_TITLE_HINT,
+    TITLE_EXACT_CANDIDATES,
+    TITLE_PREFIX_CANDIDATES,
+    find_matching_column,
+    has_sedici_id,
+    has_sedici_title,
+)
 
 logger = logging.getLogger(__name__)
-
-# Columnas candidatas para Título (búsqueda insensible a mayúsculas y minúsculas)
-TITLE_EXACT_CANDIDATES = {
-    "title",
-    "dc.title",
-    "titulo",
-    "título",
-    "item title",
-    "item_title",
-    "document title",
-    "document_title",
-    "article title",
-    "article_title",
-}
-TITLE_PREFIX_CANDIDATES = ("dc.title", "dcterms.title")
-
-# Columnas candidatas para DOI
-DOI_EXACT_CANDIDATES = {
-    "doi",
-    "item doi",
-    "item_doi",
-    "dc.identifier.doi",
-    "article doi",
-    "article_doi",
-    "document doi",
-    "document_doi",
-}
-DOI_PREFIX_CANDIDATES = ("dc.identifier.doi",)
-
-# Columnas candidatas para Identificador (ID)
-ID_EXACT_CANDIDATES = {
-    "id",
-    "handle",
-    "uri",
-    "url",
-    "pmid",
-    "dc.identifier.uri",
-    "sedici.identifier.other",
-    "identifier",
-    "item id",
-    "item_id",
-    "document id",
-    "document_id",
-}
-ID_PREFIX_CANDIDATES = ("dc.identifier.uri", "sedici.identifier.other")
 
 
 def _is_valid_id_series(series: pd.Series) -> bool:
@@ -85,19 +55,7 @@ def _is_valid_id_series(series: pd.Series) -> bool:
     return clean_series.is_unique
 
 
-def _find_matching_column(
-    columns: list[str] | pd.Index,
-    exact_candidates: set[str],
-    prefix_candidates: tuple[str, ...] = (),
-) -> str | None:
-    """Busca la primera columna que coincida de forma exacta o por prefijo (case-insensitive)."""
-    for col in columns:
-        col_clean = str(col).strip().lower()
-        if col_clean in exact_candidates:
-            return col
-        if prefix_candidates and any(col_clean.startswith(p) for p in prefix_candidates):
-            return col
-    return None
+_find_matching_column = find_matching_column
 
 
 def _fail(state: State, error_msg: str) -> None:
@@ -240,31 +198,21 @@ def validate_input_csvs_node(state: State) -> dict[str, Any]:
         if df_repo.empty or len(df_repo) < 1:
             _fail(state, f"El archivo repository_csv_path ('{repo_csv_path}') no contiene filas de datos.")
 
-        repo_cols_lower = [str(c).strip().lower() for c in df_repo.columns]
+        repo_columns = list(df_repo.columns)
 
-        has_sedici_title = any(
-            c in {"dc.title", "title"} or c.startswith("dc.title[") or c.startswith("dc.title.")
-            for c in repo_cols_lower
-        )
-        if not has_sedici_title:
+        if not has_sedici_title(repo_columns):
             _fail(
                 state,
                 f"El archivo repository_csv_path ('{repo_csv_path}') no contiene ninguna columna de título SEDICI "
-                f"('dc.title', 'dc.title[...]', 'title'). Columnas encontradas: {list(df_repo.columns)}",
+                f"({SEDICI_TITLE_HINT}). Columnas encontradas: {repo_columns}",
             )
 
-        has_sedici_id = any(
-            c in {"dc.identifier.uri", "dc.identifier.uri[]", "sedici.identifier.other"}
-            or c.startswith("dc.identifier.uri")
-            or c.startswith("sedici.identifier.other")
-            for c in repo_cols_lower
-        )
-        if not has_sedici_id:
+        if not has_sedici_id(repo_columns):
             _fail(
                 state,
                 f"El archivo repository_csv_path ('{repo_csv_path}') no contiene ninguna columna de identificador SEDICI "
-                f"('dc.identifier.uri', 'dc.identifier.uri[]', 'sedici.identifier.other'). "
-                f"Columnas encontradas: {list(df_repo.columns)}",
+                f"({SEDICI_ID_HINT}). "
+                f"Columnas encontradas: {repo_columns}",
             )
 
     return updates
