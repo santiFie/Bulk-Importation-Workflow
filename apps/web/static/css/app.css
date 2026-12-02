@@ -154,6 +154,11 @@ td.actions form, .roles-form { margin: 0; }
 .badge-waiting_approval { color: var(--warning); }
 .badge-succeeded { color: var(--success); }
 .badge-failed { color: var(--danger); }
+.badge-cancelled { color: var(--muted); }
+.badge-interrupted { color: var(--warning); }
+.badge-approval-pending { color: var(--warning); }
+.badge-approval-resolved { color: var(--success); }
+.badge-approval-cancelled, .badge-approval-superseded { color: var(--muted); }
 
 .meta { display: grid; grid-template-columns: max-content 1fr; gap: 0.35rem 1rem; margin: 0 0 1rem; }
 .meta dt { color: var(--muted); }
@@ -170,7 +175,25 @@ td.actions form, .roles-form { margin: 0; }
 
 .live-indicator::before { content: "● "; color: var(--success); }
 
+/* Importaciones y HITL */
+.actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 1rem; }
+.actions form { margin: 0; }
+.pre-line { white-space: pre-line; }
+pre.code { font-family: var(--mono); font-size: 0.85rem; background: var(--bg); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 0.6rem 0.75rem; overflow-x: auto; white-space: pre-wrap; word-break: break-word; margin: 0; }
+.evidence { margin-top: 1.25rem; }
+.evidence h3 { font-size: 1rem; margin: 0 0 0.5rem; }
+.diff { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
+.hitl-summary p:first-child { margin-top: 0; }
+.severity-warning { border-left: 4px solid var(--warning); }
+.severity-error { border-left: 4px solid var(--danger); }
+.hitl-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: 1rem; }
+.hitl-option { border: 1px solid var(--border); border-radius: var(--radius); padding: 0.75rem 1rem; }
+.approvals, .artifacts { margin: 0; padding-left: 1.2rem; }
+.approvals li, .artifacts li { margin: 0.3rem 0; }
+
 @media (max-width: 640px) {
+  .diff { grid-template-columns: 1fr; }
   .event { grid-template-columns: 1fr; gap: 0.1rem; }
   .meta { grid-template-columns: 1fr; }
   .usermenu { width: 100%; justify-content: space-between; }

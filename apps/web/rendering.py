@@ -18,6 +18,7 @@ from fastapi import Request
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 
+from apps.web.hitl_forms import form_fields, render_markdown
 from packages.platform.rbac import permissions as P
 from packages.platform.runs.models import RunStatus
 
@@ -33,6 +34,8 @@ STATUS_LABELS = {
     RunStatus.WAITING_APPROVAL: "Esperando aprobación",
     RunStatus.SUCCEEDED: "Completado",
     RunStatus.FAILED: "Fallido",
+    RunStatus.CANCELLED: "Cancelado",
+    RunStatus.INTERRUPTED: "Interrumpido",
 }
 
 
@@ -51,7 +54,18 @@ def status_label(status: str) -> str:
 
 templates.env.filters["dt"] = format_datetime
 templates.env.filters["status_label"] = status_label
+APPROVAL_STATUS_LABELS = {
+    "pending": "Pendiente",
+    "resolved": "Resuelta",
+    "cancelled": "Cancelada",
+    "superseded": "Reemplazada",
+}
+
+templates.env.filters["approval_status_label"] = lambda s: APPROVAL_STATUS_LABELS.get(s, s)
+templates.env.filters["md"] = render_markdown
+templates.env.filters["filesize"] = lambda n: f"{n / 1024 / 1024:.1f} MB" if n >= 1024 * 1024 else f"{max(1, n // 1024)} KB"
 templates.env.globals["P"] = P
+templates.env.globals["form_fields"] = form_fields
 
 
 def render(

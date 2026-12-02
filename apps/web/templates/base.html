@@ -17,6 +17,12 @@
     <nav class="nav" aria-label="Principal">
       <a href="/" {% if request.url.path == '/' %}aria-current="page"{% endif %}>Inicio</a>
       <a href="/runs" {% if request.url.path.startswith('/runs') %}aria-current="page"{% endif %}>Ejecuciones</a>
+      {% if current_user.has_permission(P.WORKFLOW_BULK_IMPORT_RUN) %}
+      <a href="/imports/new" {% if request.url.path.startswith('/imports') %}aria-current="page"{% endif %}>Importar</a>
+      {% endif %}
+      {% if P.HITL_PERMISSIONS | select('in', current_user.permissions) | list %}
+      <a href="/approvals" {% if request.url.path.startswith('/approvals') %}aria-current="page"{% endif %}>Bandeja</a>
+      {% endif %}
       {% if current_user.has_permission(P.ADMIN_USERS_MANAGE) %}
       <a href="/admin/users" {% if request.url.path.startswith('/admin/users') %}aria-current="page"{% endif %}>Usuarios</a>
       {% endif %}

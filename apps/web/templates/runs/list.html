@@ -1,7 +1,12 @@
 {% extends "base.html" %}
 {% block title %}Ejecuciones{% endblock %}
 {% block content %}
-<h1>Ejecuciones</h1>
+<div class="card-header">
+  <h1>Ejecuciones</h1>
+  {% if current_user.has_permission(P.WORKFLOW_BULK_IMPORT_RUN) %}
+  <a href="/imports/new" class="btn btn-primary">Nueva importación</a>
+  {% endif %}
+</div>
 {% include "partials/flash.html" %}
 
 {% if current_user.has_permission(P.RUNS_DIAGNOSTIC_RUN) %}

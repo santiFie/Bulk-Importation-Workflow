@@ -5,7 +5,7 @@
   <tbody>
   {% for run in runs %}
     <tr>
-      <td>{{ run.kind }}</td>
+      <td>{{ run.kind }}{% if run.input and run.input.params %} <span class="muted small">{{ run.input.params.source_name }}</span>{% endif %}</td>
       <td>{% with status=run.status %}{% include "partials/run_status.html" %}{% endwith %}</td>
       <td>{{ run.created_at | dt }}</td>
       <td>{{ run.finished_at | dt }}</td>

@@ -1,7 +1,7 @@
 """
 Aplicación FastAPI: API JSON (`/api/*`), páginas Jinja (`apps/web`) y estáticos.
 
-    uvicorn apps.api.main:app --host 0.0.0.0 --port 8000
+    uvicorn apps.api.main:app --host 0.0.0.0 --port 8010
 
 Orden de una request:
     OriginCheckMiddleware (CSRF) → router → dependencias (sesión de base,
@@ -23,7 +23,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from apps.api.deps import wants_html
 from apps.api.middleware import OriginCheckMiddleware
-from apps.api.routes import admin, auth, health, runs
+from apps.api.routes import admin, approvals, auth, health, imports, runs
 from apps.web.rendering import STATIC_DIR, render
 from apps.web.views import router as web_router
 from packages.platform.config import get_settings
@@ -67,6 +67,8 @@ def create_app() -> FastAPI:
     app.include_router(health.router, prefix=api_prefix)
     app.include_router(auth.router, prefix=api_prefix)
     app.include_router(runs.router, prefix=api_prefix)
+    app.include_router(imports.router, prefix=api_prefix)
+    app.include_router(approvals.router, prefix=api_prefix)
     app.include_router(admin.router, prefix=api_prefix)
     app.include_router(web_router)
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")

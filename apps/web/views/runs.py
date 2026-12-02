@@ -16,13 +16,16 @@ from fastapi import APIRouter, Depends, Form, Header, Request
 from fastapi.responses import Response, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from apps.api import flows
+from apps.api import flows, import_flows
 from apps.api.sse import SSE_HEADERS, resolve_cursor, stream_run_events
 from apps.web.rendering import render, render_fragment
 from apps.web.views.common import redirect
 from packages.platform.auth.dependencies import get_current_user, get_db, require_permission
+from packages.platform.approvals import service as approvals
+from packages.platform.approvals.models import ApprovalStatus
 from packages.platform.auth.models import CurrentUser
 from packages.platform.db.models import RunEvent
+from packages.platform.imports import BULK_IMPORT_KIND
 from packages.platform.rbac.permissions import RUNS_DIAGNOSTIC_RUN
 from packages.platform.runs import service as runs
 from packages.platform.runs.models import RunEventType, RunStatus
@@ -30,8 +33,13 @@ from packages.platform.runs.models import RunEventType, RunStatus
 router = APIRouter(prefix="/runs")
 
 
+def _has_step(event: RunEvent) -> bool:
+    # Los nodos fuera de PIPELINE_STEPS (HITL, ingesta) informan step=None: no mueven la barra.
+    return event.type == RunEventType.PROGRESS and event.payload.get("step") is not None
+
+
 def _progress_of(events: list[RunEvent]) -> dict | None:
-    progress = [e for e in events if e.type == RunEventType.PROGRESS]
+    progress = [e for e in events if _has_step(e)]
     return progress[-1].payload if progress else None
 
 
@@ -82,6 +90,12 @@ async def run_detail(
     except flows.FlowError as exc:
         return render(request, "errors/404.html", {"message": exc.message}, status_code=404)
     events = await runs.list_events(db, run_id)
+    is_import = run.kind == BULK_IMPORT_KIND
+    pending = []
+    artifacts = []
+    if is_import:
+        pending = [a for a in await approvals.list_for_run(db, run.id) if a.status == ApprovalStatus.PENDING]
+        artifacts = await import_flows.list_artifacts(db, user, run.id)
     return render(
         request,
         "runs/detail.html",
@@ -91,6 +105,9 @@ async def run_detail(
             "progress": _progress_of(events),
             "last_event_id": events[-1].id if events else 0,
             "is_terminal": RunStatus(run.status).is_terminal,
+            "is_import": is_import,
+            "pending_approvals": pending,
+            "artifacts": artifacts,
         },
     )
 
@@ -100,8 +117,14 @@ def _render_html(event: RunEvent) -> Iterable[tuple[str, str]]:
     yield "run-event", render_fragment("partials/run_event.html", event=event)
     if event.type == RunEventType.STATUS:
         yield "run-status", render_fragment("partials/run_status.html", status=event.payload.get("status", ""))
-    elif event.type == RunEventType.PROGRESS:
+    elif _has_step(event):
         yield "run-progress", render_fragment("partials/run_progress.html", progress=event.payload)
+    elif event.type == RunEventType.APPROVAL:
+        yield "run-approval", render_fragment(
+            "partials/run_approval.html",
+            approval_id=event.payload.get("approval_id"),
+            title=event.payload.get("title", ""),
+        )
 
 
 @router.get("/{run_id}/stream")
