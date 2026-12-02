@@ -18,14 +18,24 @@ from pydantic import BaseModel, Field
 class RunStatus(StrEnum):
     QUEUED = "queued"
     RUNNING = "running"
-    # Reservado para la fase 2: el grafo quedó en un interrupt() esperando un HITL.
+    # El grafo quedó en un interrupt() esperando que alguien resuelva un HITL.
     WAITING_APPROVAL = "waiting_approval"
     SUCCEEDED = "succeeded"
     FAILED = "failed"
+    # El operador canceló el run (en un HITL o desde la web, mientras esperaba).
+    CANCELLED = "cancelled"
+    # El worker murió en medio del run (sin heartbeat). Se puede retomar.
+    INTERRUPTED = "interrupted"
 
     @property
     def is_terminal(self) -> bool:
-        return self in (RunStatus.SUCCEEDED, RunStatus.FAILED)
+        """
+        El run ya no avanza solo: el stream SSE se cierra.
+
+        `failed` e `interrupted` pueden volver a `queued` con «Retomar» si el
+        run es `resumable`.
+        """
+        return self in (RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED, RunStatus.INTERRUPTED)
 
 
 class RunEventType(StrEnum):
@@ -34,6 +44,7 @@ class RunEventType(StrEnum):
     PROGRESS = "progress"    # avance: {"step": n, "total": m, "message": ...}
     RESULT = "result"        # resultado final: datos arbitrarios del run
     ERROR = "error"          # error terminal: {"message": ...}
+    APPROVAL = "approval"    # nuevo HITL pendiente: {"approval_id", "kind", "title"}
 
 
 class RunEventOut(BaseModel):
@@ -53,6 +64,7 @@ class RunOut(BaseModel):
     created_by: UUID
     input: dict[str, Any]
     error: str | None
+    resumable: bool = False
     created_at: datetime
     started_at: datetime | None
     finished_at: datetime | None

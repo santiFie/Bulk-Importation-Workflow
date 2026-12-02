@@ -13,7 +13,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, String, Text, func
+from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Index, String, Text, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -31,6 +31,11 @@ class Run(Base):
     error: Mapped[str | None] = mapped_column(Text)
     # Thread de LangGraph asociado (lo usan los runs de grafos a partir de la fase 2).
     thread_id: Mapped[str | None] = mapped_column(String(128))
+    # Último nodo del grafo que empezó a ejecutarse. Lo usa la detección de runs
+    # huérfanos: un run que murió dentro de ImportToDspace no se puede retomar.
+    current_node: Mapped[str | None] = mapped_column(String(128))
+    # Si el botón «Retomar» puede continuarlo desde el último checkpoint.
+    resumable: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

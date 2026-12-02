@@ -65,7 +65,8 @@ async def _set_status(session: AsyncSession, run: Run, status: RunStatus, **extr
 
 
 async def mark_running(session: AsyncSession, run: Run) -> None:
-    run.started_at = _now()
+    # Al reanudar tras un HITL se conserva el inicio original
+    run.started_at = run.started_at or _now()
     await _set_status(session, run, RunStatus.RUNNING)
 
 
@@ -76,15 +77,62 @@ async def finish_run(session: AsyncSession, run: Run, result: dict[str, Any] | N
     await _set_status(session, run, RunStatus.SUCCEEDED)
 
 
-async def fail_run(session: AsyncSession, run: Run, message: str) -> None:
+async def fail_run(session: AsyncSession, run: Run, message: str, *, resumable: bool = False) -> None:
+    """Termina el run con error. `resumable=True` habilita «Retomar» desde el último checkpoint."""
     run.error = message
     run.finished_at = _now()
+    run.resumable = resumable
     await append_event(session, run.id, RunEventType.ERROR, {"message": message})
     await _set_status(session, run, RunStatus.FAILED)
 
 
+async def mark_waiting(session: AsyncSession, run: Run) -> None:
+    """El grafo quedó pausado en un HITL: el job termina y el run espera."""
+    await _set_status(session, run, RunStatus.WAITING_APPROVAL)
+
+
+async def cancel_run(session: AsyncSession, run: Run, message: str) -> None:
+    run.error = message
+    run.finished_at = _now()
+    run.resumable = False
+    await append_event(session, run.id, RunEventType.LOG, {"message": message})
+    await _set_status(session, run, RunStatus.CANCELLED)
+
+
+async def interrupt_run(session: AsyncSession, run: Run, message: str, *, resumable: bool) -> None:
+    """El worker murió en medio del run (lo detecta el worker liviano)."""
+    run.error = message
+    run.finished_at = _now()
+    run.resumable = resumable
+    await append_event(session, run.id, RunEventType.ERROR, {"message": message})
+    await _set_status(session, run, RunStatus.INTERRUPTED if resumable else RunStatus.FAILED)
+
+
+async def requeue(session: AsyncSession, run: Run, *, reason: str) -> None:
+    """Vuelve a poner en cola un run (reanudar tras un HITL o «Retomar»)."""
+    run.error = None
+    run.finished_at = None
+    run.resumable = False
+    await _set_status(session, run, RunStatus.QUEUED, reason=reason)
+
+
+async def set_current_node(session: AsyncSession, run: Run, node: str) -> None:
+    run.current_node = node
+
+
 async def get_run(session: AsyncSession, run_id: uuid.UUID) -> Run | None:
     return await session.get(Run, run_id)
+
+
+async def get_run_for_update(session: AsyncSession, run_id: uuid.UUID) -> Run | None:
+    """
+    El run con la fila bloqueada hasta el fin de la transacción (`SELECT ... FOR UPDATE`).
+
+    Lo usan quienes deciden el estado final de un run en paralelo (el worker que
+    cierra un tramo y `detect_orphan_runs`): el segundo espera al primero y ve
+    el estado que dejó, en vez de pisarlo.
+    """
+    return await session.get(Run, run_id, with_for_update=True, populate_existing=True)
 
 
 async def list_runs(
