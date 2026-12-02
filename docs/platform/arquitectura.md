@@ -4,13 +4,16 @@
 
 ## 1. Resumen
 
-La plataforma es un **monolito modular con dos procesos**: un solo código base del que salen dos procesos con responsabilidades distintas. Los dos comparten PostgreSQL:
+La plataforma es un **monolito modular**: un solo código base del que salen varios procesos con responsabilidades distintas, en **dos imágenes** de Docker. Todos comparten PostgreSQL y el volumen `/data`:
 
 | Proceso | Qué hace | Qué NO hace | Entrada |
 |---|---|---|---|
 | **api** | Atiende HTTP: páginas Jinja, API JSON, streams SSE. Valida sesión y permisos. Encola jobs. | No ejecuta trabajo largo. Un request nunca espera a que termine un run. | `apps/api/main.py` |
-| **worker** | Toma jobs de la cola y los ejecuta (hoy el diagnóstico, en la fase 2 el pipeline). Escribe el estado y los eventos del run. | No atiende HTTP ni tiene puertos abiertos. | `apps/worker/main.py` |
-| **postgres** | Guarda los datos de la app, la cola de jobs y, a partir de la fase 2, los checkpoints de LangGraph. También es el canal de señalización (`LISTEN/NOTIFY`). | — | `docker-compose.platform.yml` |
+| **worker** (imagen 1) | Tareas de plataforma: el diagnóstico y la detección de runs huérfanos (periódica). | No importa `core`. No atiende HTTP. | `apps/worker/main.py` |
+| **worker-pipeline** (imagen 2) | Ejecuta el pipeline de importación (`core`) por tramos, hasta cada pausa HITL o el final. Escribe estado, eventos, solicitudes HITL y checkpoints. | No atiende HTTP. | `apps/worker/pipeline_main.py` |
+| **postgres** | Datos de la app (schema `app`), cola de jobs (`procrastinate`) y checkpoints de LangGraph (`langgraph`). También es el canal de señalización (`LISTEN/NOTIFY`). | — | `docker-compose.platform.yml` |
+
+La imagen 1 (`api`, `worker`, `migrate`) tiene solo `apps/` y `packages/`; la imagen 2 suma `core/`, `mcps/`, `agent_prompts/` y las dependencias del pipeline (ver [ADR 0005](../adr/0005-pipeline-en-worker.md)).
 
 ```mermaid
 graph LR
@@ -21,13 +24,20 @@ graph LR
   subgraph "Proceso api (FastAPI)"
     API[routers JSON<br/>vistas web<br/>SSE]
   end
-  subgraph "Proceso worker (Procrastinate)"
-    W[tareas<br/>diagnostic_run]
+  subgraph "Proceso worker (imagen 1)"
+    W[diagnostic_run<br/>detect_orphan_runs]
+  end
+  subgraph "Proceso worker-pipeline (imagen 2)"
+    WP[bulk_import_start<br/>bulk_import_resume<br/>grafo de core]
   end
 
-  API -- "INSERT job (defer)" --> PG[(PostgreSQL<br/>app · procrastinate)]
+  API -- "INSERT job (defer)" --> PG[(PostgreSQL<br/>app · procrastinate · langgraph)]
   PG -- "NOTIFY job nuevo" --> W
+  PG -- "NOTIFY job nuevo" --> WP
   W -- "UPDATE runs / INSERT run_events<br/>+ NOTIFY run_events" --> PG
+  WP -- "runs / run_events / approval_requests<br/>checkpoints" --> PG
+  API -- "inputs/ · artefactos" --- D[(volumen /data)]
+  WP -- "work/ · artifacts/" --- D
   PG -- "NOTIFY run_events" --> API
 ```
 
@@ -37,7 +47,7 @@ graph LR
 - Las tablas **`runs` y `run_events`** llevan el resultado y el progreso del worker a la api.
 - **`LISTEN/NOTIFY`** es el timbre que avisa a los dos lados que hay novedades, así no hace falta hacer polling.
 
-Esto permite reiniciar la `api` (por un deploy) sin cortar los runs en curso, y sumar réplicas del `worker` sin tocar la `api`.
+Esto permite reiniciar la `api` (por un deploy) sin cortar los runs en curso, y sumar réplicas de los workers sin tocar la `api`. Los archivos de los runs (CSV subidos, workspace, artefactos) viajan por el volumen `/data`, montado en la misma ruta en la api y en los workers.
 
 ## 2. Capas del código
 
@@ -112,17 +122,19 @@ El detalle de cada paso está en [worker.md](worker.md) y [runs-y-eventos.md](ru
 
 ## 4. Frontera con el pipeline (`core/`)
 
-En esta fase la plataforma **no importa nada de `core/`**, y `core/` no cambió. El pipeline sigue corriendo como antes (`make up` + `langgraph dev`). En la fase 2:
+Solo el **worker-pipeline** importa `core/`. La api y el worker liviano nunca lo hacen (lo verifica `tests/unit/platform/test_image_boundary.py`):
 
-- El worker suma una tarea `bulk_import_run` que compila el grafo de `core.graph` con un checkpointer de Postgres y traduce su streaming a `run_events`.
-- Los `interrupt()` del pipeline (contrato `HitlRequest` de `core/utils/hitl.py`) dejan el run en `waiting_approval` y crean una fila en una tabla `approval_requests`. La web los muestra como formularios.
-- El `CurrentUser` llega a los nodos por el *runtime context* de LangGraph, nunca por el `State`.
+- La api encola las tareas del pipeline **por nombre** y valida los CSV con `packages/csv_rules`, las mismas reglas que usa el nodo `ValidateInputCSVs`.
+- El worker-pipeline compila `core.graph.create_graph()` con `AsyncPostgresSaver` y traduce su streaming a `run_events` (ver [importaciones.md](importaciones.md)).
+- Los `interrupt()` del pipeline (contrato `HitlRequest`) dejan el run en `waiting_approval` y crean filas en `approval_requests`. La web los muestra como formularios (ver [hitl.md](hitl.md)).
+- El usuario solo llega al grafo como metadatos del run (`config["metadata"]`), para las trazas de LangSmith. Pasarlo por el *runtime context* (`context_schema`) queda para la fase 4, cuando lo necesiten las tools del agente.
 
-El estado `waiting_approval` y la columna `runs.thread_id` ya existen pensando en esa fase.
+`make up` y `langgraph dev` siguen funcionando igual, con su propio checkpointer: los threads de la plataforma no se ven en Studio.
 
 ## 5. Decisiones relacionadas
 
 - [ADR 0001: monorepo incremental](../adr/0001-monorepo-incremental.md)
+- [ADR 0005: el pipeline corre en proceso en un worker propio](../adr/0005-pipeline-en-worker.md)
 - [ADR 0002: Jinja + HTMX](../adr/0002-jinja-htmx.md)
 - [ADR 0003: Procrastinate como cola](../adr/0003-procrastinate.md)
 - [ADR 0004: sesiones opacas en Postgres](../adr/0004-sesiones-postgres.md)

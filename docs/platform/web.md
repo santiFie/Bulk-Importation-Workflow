@@ -9,6 +9,7 @@ El frontend se renderiza **en el servidor** con Jinja2. Las partes dinámicas (p
 ```
 apps/web/
   rendering.py          Jinja2Templates + filtros + render()/render_fragment()
+  hitl_forms.py         campos de formulario desde el JSON Schema de un HITL + markdown sin HTML
   views/
     __init__.py         router que agrupa todas las vistas (lo monta apps/api/main.py)
     common.py           safe_next() y redirect() (Post/Redirect/Get, compatible con HTMX)
@@ -16,6 +17,8 @@ apps/web/
     account.py          /account/password
     home.py             /
     runs.py             /runs, /runs/diagnostic, /runs/{id}, /runs/{id}/stream (SSE HTML)
+    imports.py          /imports/new, /imports, /runs/{id}/cancel, /runs/{id}/resume
+    approvals.py        /approvals (bandeja), /approvals/{id} (vista genérica de un HITL)
     admin.py            /admin/users..., /admin/audit
   templates/
     base.html           layout: barra superior según permisos, carga de CSS/JS
@@ -39,7 +42,7 @@ apps/web/
 - `request`, para que el template conozca la ruta actual.
 - `P`, el módulo de permisos: `{% if current_user.has_permission(P.RUNS_DIAGNOSTIC_RUN) %}`.
 
-Filtros disponibles: `dt` (fecha local legible) y `status_label` (estado de un run en español).
+Filtros disponibles: `dt` (fecha local legible), `status_label` (estado de un run en español), `approval_status_label`, `md` (markdown sin HTML, ver [hitl.md](hitl.md)) y `filesize`. Global `form_fields(schema)`: campos de un formulario HITL.
 
 ## 3. Formularios y redirecciones
 

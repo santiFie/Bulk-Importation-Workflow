@@ -2,7 +2,7 @@
 
 [← Índice](README.md)
 
-El proceso `api` es una aplicación **FastAPI** que sirve tres cosas desde el mismo origen (`http://localhost:8000` en desarrollo):
+El proceso `api` es una aplicación **FastAPI** que sirve tres cosas desde el mismo origen (`http://localhost:8010` en desarrollo):
 
 | Prefijo | Qué sirve | Formato | Definido en |
 |---|---|---|---|
@@ -77,7 +77,7 @@ sequenceDiagram
 - Es la segunda capa de defensa. La primera es la cookie con `SameSite=Lax`, que el navegador no manda en POSTs iniciados desde otro sitio.
 - Está escrito como middleware ASGI puro, no como `BaseHTTPMiddleware`, para no interferir con las respuestas en streaming (SSE).
 
-> **Clientes fuera del navegador** (curl, scripts, tests): tienen que mandar `Origin: http://localhost:8000` en toda request mutante, incluido el login.
+> **Clientes fuera del navegador** (curl, scripts, tests): tienen que mandar `Origin: http://localhost:8010` en toda request mutante, incluido el login.
 
 ### 3.2 Dependencias de autenticación
 
@@ -139,6 +139,28 @@ Todas las rutas llevan el prefijo `/api`. Los schemas completos están en `/api/
 | GET | `/runs/{id}` | sesión + visibilidad | — | `RunOut` + `events[]`. `404` si no existe **o** no podés verlo, así no se revela que existe. |
 | GET | `/runs/{id}/events` | sesión + visibilidad | `?after=<id>` o header `Last-Event-ID` | `text/event-stream` (ver [runs-y-eventos.md](runs-y-eventos.md)) |
 
+### Importaciones
+
+Ver [importaciones.md](importaciones.md).
+
+| Método | Ruta | Permiso | Body / params | Respuesta |
+|---|---|---|---|---|
+| POST | `/imports` | `workflow:bulk_import.run` | `multipart/form-data`: `source_name`, `dspace_collection`, `input_source_type`, `source_csv`, `repository_csv`, `minio_bucket`, `minio_prefix`, `enrichment_enabled`, `umbral_seguro`, `umbral_revision`, `import_exclude_bitstreams` | `202` + `RunOut`. `422` si los parámetros o los CSV no pasan la validación; `413` si un archivo supera `APP_MAX_UPLOAD_MB` |
+| POST | `/runs/{id}/cancel` | `workflow:bulk_import.run` + visibilidad | — | `RunOut` (`cancelled`). `409` si el run no está en `waiting_approval` |
+| POST | `/runs/{id}/resume` | `workflow:bulk_import.run` + visibilidad | — | `202` + `RunOut` (`queued`). `409` si el run no es retomable |
+| GET | `/runs/{id}/artifacts` | visibilidad | — | `ArtifactOut[]`: `key`, `label`, `filename`, `size`, `url` |
+| GET | `/runs/{id}/artifacts/{key}` | visibilidad | `key` ∈ `dedup`, `pending`, `sedici_ready`, `saf`, `mapfile` | El archivo (el SAF, comprimido en ZIP) |
+
+### Bandeja HITL
+
+Ver [hitl.md](hitl.md).
+
+| Método | Ruta | Permiso | Body | Respuesta |
+|---|---|---|---|---|
+| GET | `/approvals` | sesión | — | `ApprovalOut[]`: pendientes que podés resolver |
+| GET | `/approvals/{id}` | visibilidad del run | — | `ApprovalDetailOut`: incluye el `HitlRequest` en `payload` y `can_resolve` |
+| POST | `/approvals/{id}/resolve` | permiso del `kind` + visibilidad | `{"option_id", "values": {}}` (contrato `HitlResponse`) | `202` + `RunOut` (`queued`). `422` si los valores no respetan el schema de la opción o si se envía una ruta en un campo `format: file-path` (se resuelven desde la web); `409` si ya no está pendiente |
+
 ### Administración
 
 Todas exigen `admin:users.manage`.
@@ -156,12 +178,12 @@ Todas exigen `admin:users.manage`.
 ### Ejemplo con curl
 
 ```bash
-O='Origin: http://localhost:8000'
+O='Origin: http://localhost:8010'
 curl -c cookies.txt -H "$O" -H 'content-type: application/json' \
-  -X POST localhost:8000/api/auth/login -d '{"email":"admin@sedici.test","password":"..."}'
+  -X POST localhost:8010/api/auth/login -d '{"email":"admin@sedici.test","password":"..."}'
 curl -b cookies.txt -H "$O" -H 'content-type: application/json' \
-  -X POST localhost:8000/api/runs/diagnostic -d '{"steps":5}'
-curl -N -b cookies.txt localhost:8000/api/runs/<id>/events
+  -X POST localhost:8010/api/runs/diagnostic -d '{"steps":5}'
+curl -N -b cookies.txt localhost:8010/api/runs/<id>/events
 ```
 
 ## 5. Cómo agregar un endpoint protegido
@@ -205,7 +227,7 @@ Reglas:
 | Variable | Default | Uso |
 |---|---|---|
 | `APP_DATABASE_URL` | `postgresql+psycopg://platform:platform@localhost:5433/platform` | Base de datos (en Docker apunta a `postgres:5432`) |
-| `APP_ALLOWED_ORIGIN` | `http://localhost:8000` | Origen aceptado por el middleware CSRF |
+| `APP_ALLOWED_ORIGIN` | `http://localhost:8010` | Origen aceptado por el middleware CSRF |
 | `APP_SESSION_TTL_HOURS` | `8` | Duración de la sesión |
 | `APP_SESSION_COOKIE_SECURE` | `false` | `true` en producción (HTTPS) |
 | `APP_INVITE_TTL_HOURS` | `48` | Vigencia del link de invitación |

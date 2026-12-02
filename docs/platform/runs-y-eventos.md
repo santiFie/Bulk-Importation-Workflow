@@ -2,7 +2,7 @@
 
 [← Índice](README.md)
 
-Este es el **contrato que van a reutilizar todas las fases**: el pipeline de importación (fase 2) y los runs que lance el agente (fase 4) se modelan como runs con eventos, igual que el diagnóstico de hoy.
+Este es el **contrato que reutilizan todas las fases**: el diagnóstico, el pipeline de importación (fase 2) y los runs que lance el agente (fase 4) se modelan como runs con eventos.
 
 ## 1. Modelo de datos
 
@@ -13,11 +13,13 @@ erDiagram
   runs {
     uuid id PK
     string kind "diagnostic | bulk_import (fase 2)"
-    string status "queued | running | waiting_approval | succeeded | failed"
+    string status "queued | running | waiting_approval | succeeded | failed | cancelled | interrupted"
     uuid created_by FK
     jsonb input "parámetros del run"
     text error "mensaje si falló"
-    string thread_id "thread de LangGraph (fase 2)"
+    string thread_id "thread de LangGraph (= id del run)"
+    string current_node "último nodo que empezó (importaciones)"
+    bool resumable "se puede «Retomar»"
     timestamptz created_at
     timestamptz started_at
     timestamptz finished_at
@@ -37,16 +39,21 @@ erDiagram
 stateDiagram-v2
   [*] --> queued: create_run (api)
   queued --> running: mark_running (worker)
-  running --> waiting_approval: interrupt() HITL (fase 2)
-  waiting_approval --> running: resolución del HITL (fase 2)
+  running --> waiting_approval: mark_waiting (interrupt() HITL)
+  waiting_approval --> queued: requeue (alguien respondió)
+  waiting_approval --> cancelled: cancel_run
   running --> succeeded: finish_run
   running --> failed: fail_run
+  running --> cancelled: cancel_run (rechazo en un HITL)
+  running --> interrupted: interrupt_run (worker sin heartbeat)
+  failed --> queued: requeue («Retomar», si resumable)
+  interrupted --> queued: requeue («Retomar»)
   queued --> failed: no se pudo encolar / usuario inactivo
   succeeded --> [*]
-  failed --> [*]
+  cancelled --> [*]
 ```
 
-`succeeded` y `failed` son **terminales** (`RunStatus.is_terminal`): cuando el run llega a uno de ellos, el stream SSE se cierra.
+`succeeded`, `failed`, `cancelled` e `interrupted` son **terminales** (`RunStatus.is_terminal`): cuando el run llega a uno de ellos, el stream SSE se cierra. Un run `failed` o `interrupted` con `resumable = true` puede volver a `queued` con «Retomar». Los estados de una importación están detallados en [importaciones.md](importaciones.md) §5.
 
 ### Tipos de evento (`RunEventType`)
 
@@ -57,6 +64,9 @@ stateDiagram-v2
 | `progress` | `{"step": n, "total": m, "message": "..."}` | Avance medible; la web lo muestra como barra |
 | `result` | datos libres | Resultado final (antes del `status: succeeded`) |
 | `error` | `{"message": "..."}` | Error terminal (antes del `status: failed`) |
+| `approval` | `{"approval_id", "kind", "title"}` | El grafo se pausó en un HITL (la página del run muestra el enlace a la solicitud) |
+
+Los `progress` de una importación agregan `node`, `phase` y `duration_ms` (y `node_error` si corresponde); `step` es `null` para los nodos que no están en `PIPELINE_STEPS`, que no mueven la barra de progreso. Los `log` copiados de `core` agregan `level` y `logger`.
 
 ## 2. Escritura: `packages/platform/runs/service.py`
 
@@ -133,8 +143,8 @@ La página de detalle se renderiza en el servidor con **todos** los eventos exis
 ## 4. Cómo consumir el stream desde un cliente propio
 
 ```bash
-curl -N -b cookies.txt "localhost:8000/api/runs/<id>/events"
-curl -N -b cookies.txt -H "Last-Event-ID: 12" "localhost:8000/api/runs/<id>/events"   # replay desde 13
+curl -N -b cookies.txt "localhost:8010/api/runs/<id>/events"
+curl -N -b cookies.txt -H "Last-Event-ID: 12" "localhost:8010/api/runs/<id>/events"   # replay desde 13
 ```
 
 ```python

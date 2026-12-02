@@ -83,24 +83,27 @@ make platform-create-admin-dev                                                  
 | Permiso | Habilita |
 |---|---|
 | `admin:users.manage` | Invitar, desactivar o activar usuarios y asignarles roles |
-| `admin:roles.manage` | Editar permisos de roles (reservado: la pantalla todavía no existe) |
+| `admin:roles.manage` | Editar permisos de roles (reservado: la pantalla todavía no existe). También resuelve los HITL de un `kind` sin permiso mapeado |
 | `admin:audit.read` | Ver la bitácora de auditoría |
 | `runs:diagnostic.run` | Lanzar runs de diagnóstico |
 | `runs:view_all` | Ver runs de todos los usuarios (sin él, solo los propios) |
+| `workflow:bulk_import.run` | Lanzar, cancelar y retomar importaciones |
+| `hitl:validate_regex` | Revisar el regex del separador del crosswalk |
+| `hitl:dedup_review` | Resolver errores de la deduplicación |
+| `hitl:dspace_target` | Revisar el destino en DSpace (credenciales o colección) |
+| `hitl:approve_import` | Aprobar la importación definitiva |
 
-Taxonomía para los permisos que vienen:
+Taxonomía para los permisos que vienen: `tool:*`, tools del agente, por ejemplo `tool:dspace.create_item` (fase 4). Los permisos `hitl:*` y su relación con cada HITL están en [hitl.md](hitl.md).
 
-- `workflow:*`: workflows, por ejemplo `workflow:bulk_import.run` (fase 2).
-- `hitl:*`: bandeja HITL, por ejemplo `hitl:dedup_review` (fase 2).
-- `tool:*`: tools del agente, por ejemplo `tool:dspace.create_item` (fase 4).
-
-### Roles de sistema (creados por la migración `0003`)
+### Roles de sistema (creados por las migraciones `0003` y `0005`)
 
 | Rol | Permisos |
 |---|---|
 | `admin` | todos |
-| `catalogador` | `runs:diagnostic.run` |
-| `revisor` | `runs:view_all` |
+| `catalogador` | `runs:diagnostic.run`, `workflow:bulk_import.run` y los cuatro `hitl:*` |
+| `revisor` | `runs:view_all` y los cuatro `hitl:*` |
+
+Un catalogador puede resolver los HITL de sus propias importaciones, incluida la aprobación final. Si la institución quiere separación de funciones (quien lanza no aprueba), basta con quitarle `hitl:approve_import` al rol.
 
 ### Dónde se aplica
 
@@ -124,6 +127,8 @@ Un usuario no puede desactivarse a sí mismo ni quitarse `admin:users.manage`. A
 | `admin.user_invited` / `admin.user_reinvited` | Invitaciones |
 | `admin.user_roles_changed` / `admin.user_activated` / `admin.user_deactivated` | Administración |
 | `runs.launched` | Lanzamiento de un run |
+| `imports.launched` / `imports.cancelled` / `imports.resumed` | Importaciones |
+| `hitl.resolved` | Respuesta a un HITL (`data`: run, kind, opción) |
 | `cli.create_admin` | Bootstrap por CLI |
 
 Cada evento se confirma en la misma transacción que la acción que registra.

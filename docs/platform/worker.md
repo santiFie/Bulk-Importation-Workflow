@@ -2,11 +2,19 @@
 
 [← Índice](README.md)
 
-El worker es el proceso que ejecuta el **trabajo largo**: hoy un run de diagnóstico y, desde la fase 2, el pipeline de importación. No tiene puertos abiertos ni atiende usuarios. Toma pedidos de una cola guardada en PostgreSQL y escribe el resultado de vuelta en la base.
+Los workers son los procesos que ejecutan el **trabajo largo**. No tienen puertos abiertos ni atienden usuarios: toman pedidos de una cola guardada en PostgreSQL y escriben el resultado de vuelta en la base. Hay dos, uno por imagen (decisión D2 de la fase 2):
+
+| Proceso | Imagen | Colas | Tareas |
+|---|---|---|---|
+| `worker` | 1 (sin `core`) | `runs`, `maintenance` | `diagnostic_run`, `detect_orphan_runs` (periódica) |
+| `worker-pipeline` | 2 (con `core`) | `bulk_import` | `bulk_import_start`, `bulk_import_resume` |
 
 ```
-procrastinate --app=apps.worker.main.app worker --concurrency=2
+procrastinate --app=apps.worker.main.app worker --queues=runs,maintenance --concurrency=2
+procrastinate --app=apps.worker.pipeline_main.app worker --queues=bulk_import --concurrency=1
 ```
+
+Los dos usan la misma instancia `queue_app`. Cada uno escucha **solo sus colas**: si el worker liviano escuchara `bulk_import`, tomaría jobs que necesitan `core` y fallaría.
 
 ## 1. ¿Por qué un proceso aparte?
 
@@ -135,7 +143,31 @@ async def diagnostic_run(run_id: str, user_id: str, steps: int = 5, fail: bool =
 4. **Endpoint y vista** que llamen al flujo (ver [api.md](api.md) §5).
 5. **Test de integración** de punta a punta en `tests/integration/platform/`.
 
-## 5. Operación y diagnóstico
+## 5. Las tareas del pipeline
+
+`apps/worker/pipeline_tasks.py` registra `bulk_import_start` y `bulk_import_resume`. Las dos llaman a `run_segment()` (`apps/worker/pipeline_runner.py`), que ejecuta un **tramo** del grafo. El recorrido completo, los estados y los eventos están en [importaciones.md](importaciones.md). Lo propio del worker:
+
+- **Contrato de la sección 3:** el job recibe ids (`run_id`, `user_id` y, al reanudar, `resume = {interrupt_id: respuesta}`); recarga el usuario; cada evento va en su transacción; una excepción deja el run `failed` y se relanza.
+- **Un job por tramo, no por run:** al pausarse en un HITL el job termina (D4). Si el run no está en `queued` cuando el job empieza (por ejemplo, se canceló), el job se descarta.
+- **El grafo se compila en cada job** con un pool chico al schema `langgraph` (`packages/platform/checkpoint.open_checkpointer`). Compilar es barato: no hay llamadas de red.
+- **Importar `core.graph` en un hilo aparte:** `core/graph.py` compila un grafo al importarse (`graph = load_graph()`, para `langgraph.json`) con `run_until_complete`. Procrastinate carga la app dentro de su event loop, que ya está corriendo, y ahí esa llamada falla. En un hilo sin loop funciona (`_import_core_graph()`).
+- **Nodos síncronos vs. `async def`:** LangGraph corre los nodos `def` en un thread pool, así que el event loop sigue libre y el worker sigue mandando heartbeats durante un nodo largo. Un nodo `async def` corre **dentro** del loop: si hace I/O síncrono (MinIO, `httpx.post`, `requests`, `time.sleep`) sin `await`, congela el proceso entero y deja de mandar heartbeats. Ese era el bug de `pdf_ingest_node`, corregido haciéndolo `def`. El test `tests/unit/test_async_blocking_calls.py` falla si un `async def` de `core` vuelve a hacerlo. La revisión general está en el issue [santiFie/Bulk-Importation-Workflow#55](https://github.com/santiFie/Bulk-Importation-Workflow/issues/55).
+- **Logs:** un handler copia los `WARNING`+ de los loggers `core` y `mcps` a `run_events` (máximo 200 por tramo).
+
+### Runs huérfanos
+
+`detect_orphan_runs` corre cada minuto (`@queue_app.periodic`) en el worker liviano. Busca jobs de `bulk_import` en `doing` cuyo worker no manda heartbeat hace más de `APP_STALLED_WORKER_SECONDS` (60): el run pasa a `interrupted` (retomable) o a `failed` si murió dentro de `ImportToDspace`, y el job se cierra como fallido. Lo usa la plataforma porque un worker que muere de golpe (OOMKilled) no puede marcar su propio run.
+
+**Un solo umbral para dos mecanismos.** Procrastinate también decide cuándo un worker está muerto: cada worker, **al arrancar**, borra las filas de los workers sin heartbeat hace más de `stalled_worker_timeout`. Sus jobs quedan con `worker_id = NULL`, y la consulta de jobs colgados los informa sin mirar el tiempo. Si ese valor (30 s por defecto) fuera menor que `APP_STALLED_WORKER_SECONDS`, el umbral real sería el menor. Por eso `queue_app` fija `worker_defaults` con los mismos valores de la configuración:
+
+| Variable | Default | Uso |
+|---|---|---|
+| `APP_WORKER_HEARTBEAT_SECONDS` | 10 | `update_heartbeat_interval` de todos los workers |
+| `APP_STALLED_WORKER_SECONDS` | 60 | `stalled_worker_timeout` de Procrastinate **y** umbral de `detect_orphan_runs`. Tiene que ser al menos 3 veces el heartbeat |
+
+**Si un tramo sigue vivo después de que lo marcaron.** Puede pasar si el loop estuvo bloqueado más que el umbral. El runner bloquea la fila del run (`get_run_for_update`) antes de cerrarlo y, si ya no está en `running`, no pisa el estado: registra un aviso en la bitácora. «Retomar» continúa desde el checkpoint. Si el grafo había terminado, cierra el run con su estado final; si estaba pausado, vuelve a crear la solicitud HITL.
+
+## 6. Operación y diagnóstico
 
 ```bash
 # Logs del worker
@@ -159,6 +191,7 @@ docker compose -f docker-compose.platform.yml exec worker procrastinate --app=ap
 | Síntoma | Causa probable | Qué mirar |
 |---|---|---|
 | El run queda en `queued` para siempre | El worker no está corriendo, o no conoce la tarea | `make platform-logs`; que el nombre en `queue.py` coincida con el de `@queue_app.task` |
-| El run queda en `running` y el job en `doing` | El worker se cayó en medio del job | `procrastinate_workers`; reintentar el job desde el shell |
+| El run queda en `running` y el job en `doing` | El worker se cayó en medio del job | A los ~60 s `detect_orphan_runs` lo marca `interrupted`; «Retomar» lo continúa. ¿Está corriendo el worker liviano? |
+| Una importación queda en `queued` | El `worker-pipeline` no está corriendo o no levantó | `docker compose -f docker-compose.platform.yml logs worker-pipeline` |
 | El job aparece `failed` | La tarea lanzó una excepción | Traceback en los logs del worker; `runs.error` en la base |
 | Los eventos llegan todos juntos al final | La tarea escribe varios eventos en una sola transacción | Contrato §3, regla 4 |

@@ -10,7 +10,7 @@ Una sola instancia de **PostgreSQL 17** (imagen `pgvector/pgvector:pg17`, que ya
 |---|---|---|---|
 | `app` | Alembic (nuestro código) | usuarios, sesiones, RBAC, runs, eventos, auditoría, `alembic_version` | Fase 1 |
 | `procrastinate` | Procrastinate (migración `0002`) | jobs, eventos de jobs, workers | Fase 1 |
-| `langgraph` | `langgraph-checkpoint-postgres` | checkpoints y Store de LangGraph | Fase 2 |
+| `langgraph` | `langgraph-checkpoint-postgres` (migración `0004`) | checkpoints de los runs de importación (`thread_id = run.id`) | Fase 2 |
 
 Así hay una sola cosa que respaldar, monitorear y actualizar, sin mezclar tablas de librerías con las nuestras.
 
@@ -42,6 +42,8 @@ En desarrollo, la base corre en `localhost:5433` con usuario, contraseña y nomb
 | `0001` | Schema inicial: tablas de `app` |
 | `0002` | Schema de Procrastinate (su `schema.sql`) dentro del schema `procrastinate` |
 | `0003` | Seed idempotente del catálogo de permisos y de los roles de sistema |
+| `0004` | Schema `langgraph` y tablas del checkpointer (`PostgresSaver.setup()`, fuera de transacción) |
+| `0005` | `approval_requests`, `runs.current_node`, `runs.resumable` y seed de `workflow:bulk_import.run` y `hitl:*` |
 
 ### Crear una migración
 
@@ -65,6 +67,7 @@ Desde Docker, `make platform-migrate` aplica las pendientes.
 
 - Usar ids de revisión correlativos (`--rev-id 0004`) y mensajes en español.
 - **Permisos nuevos:** crear una migración que llame a `seed_permissions(op.get_bind())` (ver `0003`). Es idempotente: agrega lo que falta y no pisa los cambios que un admin haya hecho en roles que no son de sistema.
+- **Actualizar `langgraph-checkpoint-postgres`:** crear una revisión que vuelva a llamar a `setup_checkpointer_schema()` (`packages/platform/checkpoint`): aplica solo las migraciones nuevas de la librería. Tiene que correr fuera de la transacción de Alembic porque usa `CREATE INDEX CONCURRENTLY` (ver `0004`).
 - **Actualizar Procrastinate:** su paquete trae migraciones SQL (`SchemaManager.get_migrations_path()`). Se copian a una revisión nueva de Alembic, ejecutándolas con `search_path` en `procrastinate` y con el driver crudo, como en `0002`, porque el código PL/pgSQL tiene `:` y `%` que SQLAlchemy interpretaría como parámetros.
 - **Cambios en tablas con datos:** hacerlos en dos pasos (agregar la columna nueva → migrar datos → quitar la vieja en una revisión posterior), nunca un rename destructivo directo.
 
