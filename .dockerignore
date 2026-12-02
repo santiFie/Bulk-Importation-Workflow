@@ -9,5 +9,8 @@ data
 site
 tests
 docs
-mcps
 .langgraph_api
+**/node_modules
+.env.*
+!.env.pipeline.example
+sedici_bulk_platform.egg-info

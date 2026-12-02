@@ -76,13 +76,13 @@ ADMIN_NAME ?= Administrador
 # Construye la imagen, aplica migraciones y levanta postgres, api y worker.
 platform-up:
 	$(PLATFORM_COMPOSE) up -d --build
-	@echo "▶  Plataforma en http://localhost:8000  (Postgres en localhost:5433)"
+	@echo "▶  Plataforma en http://localhost:8010  (Postgres en localhost:5433)"
 
 platform-down:
 	$(PLATFORM_COMPOSE) down
 
 platform-logs:
-	$(PLATFORM_COMPOSE) logs -f api worker
+	$(PLATFORM_COMPOSE) logs -f api worker worker-pipeline
 
 # Aplica migraciones pendientes (también corren solas en cada platform-up).
 platform-migrate:
@@ -108,3 +108,4 @@ platform-psql:
 platform-test:
 	pytest tests/unit/platform -q
 	pytest tests/integration/platform -q -m integration
+	pytest tests/integration/imports -q -m integration

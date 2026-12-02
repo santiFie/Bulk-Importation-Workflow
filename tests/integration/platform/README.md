@@ -15,7 +15,7 @@ make platform-up                 # postgres + migrate + api + worker (docker-com
 make platform-create-admin-dev   # admin de desarrollo con las credenciales de .env.example
 ```
 
-Si la api no responde en `APP_TEST_BASE_URL` (por defecto `http://localhost:8000`), todos los tests se marcan como `skipped`.
+Si la api no responde en `APP_TEST_BASE_URL` (por defecto `http://localhost:8010`), todos los tests se marcan como `skipped`.
 
 ## 🔍 Qué se evalúa
 

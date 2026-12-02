@@ -32,6 +32,11 @@ platform = [
     "pydantic==2.13.3",
     "pydantic-settings==2.15.0",
     "watchfiles==1.2.0",
+    # Fase 2: checkpointer de LangGraph (la migración 0004 crea sus tablas)
+    "langgraph-checkpoint-postgres==3.2.1",
+    # Fase 2: render de HITL (markdown sin HTML) y validación de sus formularios
+    "markdown-it-py==4.2.0",
+    "jsonschema==4.26.0",
 ]
 dev = [
     "pytest==9.1.1",

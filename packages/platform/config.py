@@ -27,7 +27,7 @@ class Settings(BaseSettings):
 
     # Origen público de la app. El middleware CSRF compara contra este valor
     # el header Origin (o Referer) de toda request mutante.
-    allowed_origin: str = "http://localhost:8000"
+    allowed_origin: str = "http://localhost:8010"
 
     # Sesiones
     session_cookie_name: str = "session_id"
@@ -45,6 +45,22 @@ class Settings(BaseSettings):
 
     # Worker
     worker_concurrency: int = 2
+
+    # Archivos de los runs (volumen compartido entre la api y los workers).
+    # Relativo: se resuelve contra el directorio de trabajo (la raíz del repo
+    # desde el host). En Docker es /data.
+    data_dir: str = "data/platform"
+
+    # Tamaño máximo de cada archivo subido (CSV de origen, exportación de
+    # SEDICI, CSV corregido de un HITL)
+    max_upload_mb: int = 200
+
+    # Heartbeats de los workers y detección de runs huérfanos. Un worker sin
+    # heartbeat durante `stalled_worker_seconds` se considera muerto: lo usan
+    # tanto Procrastinate (para borrar workers al arrancar otro) como
+    # `detect_orphan_runs`, así un solo número gobierna las dos cosas.
+    worker_heartbeat_seconds: int = 10
+    stalled_worker_seconds: int = 60
 
     @property
     def psycopg_conninfo(self) -> str:

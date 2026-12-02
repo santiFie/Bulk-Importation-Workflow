@@ -6,7 +6,7 @@ creado (`make platform-create-admin-dev`). Hablan con la api real por HTTP;
 si no responde, todos los tests se marcan como `skipped`.
 
 Variables (por defecto se toman de `.env.example`):
-- APP_TEST_BASE_URL       (http://localhost:8000)
+- APP_TEST_BASE_URL       (http://localhost:8010)
 - APP_DEV_ADMIN_EMAIL / APP_DEV_ADMIN_PASSWORD
 """
 
@@ -38,8 +38,8 @@ def _setting(name: str, default: str = "") -> str:
     return os.environ.get(name) or _example_env().get(name, default)
 
 
-BASE_URL = _setting("APP_TEST_BASE_URL", "http://localhost:8000")
-ORIGIN = _setting("APP_ALLOWED_ORIGIN", "http://localhost:8000")
+BASE_URL = _setting("APP_TEST_BASE_URL", "http://localhost:8010")
+ORIGIN = _setting("APP_ALLOWED_ORIGIN", "http://localhost:8010")
 
 
 def new_client() -> httpx.Client:
