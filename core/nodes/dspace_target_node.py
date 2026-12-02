@@ -132,7 +132,7 @@ def review_dspace_target(state: dict) -> dict[str, Any]:
     HITL: el operador corrige las credenciales o la colección, o aborta.
 
     Respuestas aceptadas en `Command(resume=...)` (contrato de core/utils/hitl.py):
-      - {"option_id": "retry"}: el operador corrigió el .env; se vuelve a validar.
+      - {"option_id": "retry"}: un administrador corrigió las credenciales; se vuelve a validar.
       - {"option_id": "change_collection", "values": {"collection": "<uuid>"}}: se valida la nueva colección.
       - {"option_id": "abort"}: finalización `human_abort`.
     """
@@ -176,7 +176,7 @@ def build_review_request(state: dict) -> HitlRequest:
             HitlOption(
                 id="retry",
                 label="Reintentar",
-                description="Después de corregir DSPACE_EMAIL/DSPACE_PASSWORD en el .env.",
+                description="Después de que un administrador corrija las credenciales de DSpace.",
                 intent="primary",
             ),
             HitlOption(

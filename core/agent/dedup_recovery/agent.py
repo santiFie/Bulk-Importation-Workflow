@@ -233,7 +233,13 @@ class ManualCsvFields(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    csv_path: str = Field(min_length=1, title="Ruta del CSV corregido")
+    # format "file-path": la plataforma web lo muestra como subida de archivo,
+    # guarda el CSV en el workspace del run y responde con su ruta
+    csv_path: str = Field(
+        min_length=1,
+        title="Ruta del CSV corregido",
+        json_schema_extra={"format": "file-path"},
+    )
 
     @field_validator("csv_path")
     @classmethod
