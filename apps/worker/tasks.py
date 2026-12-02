@@ -17,11 +17,16 @@ import asyncio
 import logging
 import uuid
 
+from procrastinate import JobContext
+from procrastinate.jobs import Status
+
 from packages.platform.auth.service import load_current_user
+from packages.platform.config import get_settings
 from packages.platform.db.session import session_scope
-from packages.platform.queue import DIAGNOSTIC_TASK, RUNS_QUEUE, queue_app
+from packages.platform.imports import NON_RESUMABLE_MESSAGE, NON_RESUMABLE_NODES
+from packages.platform.queue import BULK_IMPORT_QUEUE, DIAGNOSTIC_TASK, MAINTENANCE_QUEUE, RUNS_QUEUE, queue_app
 from packages.platform.runs import service as runs
-from packages.platform.runs.models import RunEventType
+from packages.platform.runs.models import RunEventType, RunStatus
 
 logger = logging.getLogger(__name__)
 
@@ -75,3 +80,39 @@ async def diagnostic_run(run_id: str, user_id: str, steps: int = 5, fail: bool =
         run = await runs.get_run(session, run_uuid)
         if run is not None:
             await runs.finish_run(session, run, {"steps": steps})
+
+
+ORPHAN_TASK = "detect_orphan_runs"
+
+
+@queue_app.periodic(cron="* * * * *")
+@queue_app.task(name=ORPHAN_TASK, queue=MAINTENANCE_QUEUE, queueing_lock=ORPHAN_TASK, pass_context=True)
+async def detect_orphan_runs(context: JobContext, timestamp: int) -> None:
+    """
+    Detecta runs de importación huérfanos (D14-C, N7). Corre cada minuto en el worker liviano.
+
+    Si el worker-pipeline muere de golpe (OOMKilled, reinicio del contenedor),
+    no puede marcar su propio run: el job queda en `doing` y su worker deja de
+    mandar heartbeats. Este chequeo busca esos jobs, marca el run como
+    `interrupted` (se puede retomar desde el último checkpoint) o `failed` si
+    murió dentro de un nodo no idempotente (N4), y cierra el job como fallido.
+    """
+    seconds = get_settings().stalled_worker_seconds
+    job_manager = context.app.job_manager
+    stalled = await job_manager.get_stalled_jobs(queue=BULK_IMPORT_QUEUE, seconds_since_heartbeat=seconds)
+    for job in stalled:
+        run_id = (job.task_kwargs or {}).get("run_id")
+        if run_id:
+            async with session_scope() as session:
+                run = await runs.get_run_for_update(session, uuid.UUID(run_id))
+                if run is not None and run.status == RunStatus.RUNNING:
+                    resumable = run.current_node not in NON_RESUMABLE_NODES
+                    message = (
+                        f"El worker del pipeline dejó de responder durante el nodo {run.current_node or '(desconocido)'}."
+                    )
+                    if not resumable:
+                        message = f"{message}\n{NON_RESUMABLE_MESSAGE}"
+                    await runs.interrupt_run(session, run, message, resumable=resumable)
+                    logger.warning("Run %s huérfano: %s", run_id, message)
+        assert job.id is not None
+        await job_manager.finish_job_by_id_async(job_id=job.id, status=Status.FAILED, delete_job=False)
